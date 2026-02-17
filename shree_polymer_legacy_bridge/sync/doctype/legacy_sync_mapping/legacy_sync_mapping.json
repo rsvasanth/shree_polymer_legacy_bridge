@@ -1,0 +1,75 @@
+{
+    "actions": [],
+    "allow_rename": 1,
+    "autoname": "field:console_process_code",
+    "creation": "2026-02-17 17:16:00.000000",
+    "doctype": "DocType",
+    "editable_grid": 1,
+    "engine": "InnoDB",
+    "field_order": [
+        "console_process_code",
+        "legacy_doctype",
+        "is_active",
+        "mapping_section",
+        "field_mappings"
+    ],
+    "fields": [
+        {
+            "fieldname": "console_process_code",
+            "fieldtype": "Data",
+            "in_list_view": 1,
+            "label": "Console Process Code",
+            "reqd": 1,
+            "unique": 1,
+            "description": "E.g., MIXING_PROCESS"
+        },
+        {
+            "fieldname": "legacy_doctype",
+            "fieldtype": "Link",
+            "in_list_view": 1,
+            "label": "Legacy DocType",
+            "options": "DocType",
+            "reqd": 1
+        },
+        {
+            "default": "1",
+            "fieldname": "is_active",
+            "fieldtype": "Check",
+            "label": "Is Active"
+        },
+        {
+            "fieldname": "mapping_section",
+            "fieldtype": "Section Break",
+            "label": "Field Mappings"
+        },
+        {
+            "fieldname": "field_mappings",
+            "fieldtype": "Table",
+            "label": "Field Mappings",
+            "options": "Legacy Sync Mapping Field"
+        }
+    ],
+    "index_web_pages_for_search": 1,
+    "modified": "2026-02-17 17:16:00.000000",
+    "modified_by": "Administrator",
+    "module": "Sync",
+    "name": "Legacy Sync Mapping",
+    "owner": "Administrator",
+    "permissions": [
+        {
+            "create": 1,
+            "delete": 1,
+            "email": 1,
+            "export": 1,
+            "print": 1,
+            "read": 1,
+            "report": 1,
+            "role": "System Manager",
+            "share": 1,
+            "write": 1
+        }
+    ],
+    "sort_field": "modified",
+    "sort_order": "DESC",
+    "states": []
+}

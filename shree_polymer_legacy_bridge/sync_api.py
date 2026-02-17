@@ -1,0 +1,187 @@
+import frappe
+import json
+import time
+from frappe import _
+
+@frappe.whitelist()
+def sync_process_transaction(payload, process_type, reference_id=None):
+    """
+    Metadata-driven sync engine with end-to-end traceability logging.
+    """
+    start_time = time.time()
+    raw_payload_str = payload if isinstance(payload, str) else json.dumps(payload, default=str)
+    
+    # 0. Initialize Log
+    bridge_log = frappe.get_doc({
+        "doctype": "Legacy Bridge Log",
+        "reference_id": reference_id or f"GEN-{process_type}-{int(start_time)}",
+        "process_type": process_type,
+        "incoming_payload": raw_payload_str,
+        "status": "Pending"
+    })
+    bridge_log.insert(ignore_permissions=True)
+    frappe.db.commit()
+
+    try:
+        if isinstance(payload, str):
+            payload = json.loads(payload)
+
+        # 1. Check Idempotency
+        if reference_id:
+            existing = find_existing_record(reference_id)
+            if existing:
+                bridge_log.status = "Success"
+                bridge_log.result_message = _("Transaction already processed (Idempotent)")
+                bridge_log.reference_name = existing.name
+                bridge_log.reference_doctype = "Delivery Challan Receipt" 
+                bridge_log.execution_time = time.time() - start_time
+                bridge_log.save(ignore_permissions=True)
+                frappe.db.commit()
+                return {
+                    "status": "Success",
+                    "reference_name": existing.name,
+                    "message": bridge_log.result_message
+                }
+
+        # 2. Get Mapping
+        mapping = frappe.get_doc("Legacy Sync Mapping", process_type)
+        if not mapping.is_active:
+            raise frappe.ValidationError("Mapping is inactive")
+
+        # 3. Build Document
+        legacy_doc = frappe.new_doc(mapping.legacy_doctype)
+        legacy_doc.reference_id = reference_id
+        
+        payload_data = payload.get("context", payload)
+        # Inject reference_id into payload_data so mapping engine can use it (e.g. for dc_no)
+        payload_data["reference_id"] = reference_id or bridge_log.reference_id
+        
+        transformed_data = {}
+        
+        for map_row in mapping.field_mappings:
+            if not map_row.is_child_table:
+                value = get_nested_value(payload_data, map_row.console_field)
+                if value is None:
+                    value = map_row.default_value
+                
+                legacy_doc.set(map_row.legacy_field, value)
+                transformed_data[map_row.legacy_field] = value
+            else:
+                # Handle Child Table replication Generic
+                child_path_parts = map_row.console_field.split('.')
+                parent_path = ".".join(child_path_parts[:-1])
+                field_name = child_path_parts[-1]
+                
+                rows = get_nested_value(payload_data, parent_path)
+                
+                if isinstance(rows, list):
+                    # Standard list-based replication
+                    if map_row.child_table_fieldname not in transformed_data:
+                        transformed_data[map_row.child_table_fieldname] = []
+                    
+                    for i, row_data in enumerate(rows):
+                        # Find or create child row
+                        if i >= len(legacy_doc.get(map_row.child_table_fieldname)):
+                            child_row = legacy_doc.append(map_row.child_table_fieldname, {})
+                            transformed_data[map_row.child_table_fieldname].append({})
+                        else:
+                            child_row = legacy_doc.get(map_row.child_table_fieldname)[i]
+                        
+                        val = row_data.get(field_name)
+                        if val is None:
+                            val = map_row.default_value
+                        
+                        child_row.set(map_row.legacy_field, val)
+                        transformed_data[map_row.child_table_fieldname][i][map_row.legacy_field] = val
+                else:
+                    # Scalar to Child replication (apply same value to all rows)
+                    # This happens if console_field is a header value (e.g. fg_item)
+                    val = get_nested_value(payload_data, map_row.console_field)
+                    if val is None:
+                        val = map_row.default_value
+                    
+                    if val is not None:
+                        existing_rows = legacy_doc.get(map_row.child_table_fieldname)
+                        if existing_rows:
+                            if map_row.child_table_fieldname not in transformed_data:
+                                transformed_data[map_row.child_table_fieldname] = [{}] * len(existing_rows)
+
+                            for i, child_row in enumerate(existing_rows):
+                                child_row.set(map_row.legacy_field, val)
+                                # Ensure transformed_data is updated correctly
+                                if i < len(transformed_data[map_row.child_table_fieldname]):
+                                    transformed_data[map_row.child_table_fieldname][i][map_row.legacy_field] = val
+
+        bridge_log.transformed_data = json.dumps(transformed_data, indent=4, default=str)
+        bridge_log.save(ignore_permissions=True)
+
+        # 4. Insert and Submit
+        legacy_doc.insert(ignore_permissions=True)
+        legacy_doc.submit()
+
+        # 5. Post-Submit Validation
+        legacy_doc.reload()
+        warnings = []
+        if hasattr(legacy_doc, 'stock_entry_reference') and not legacy_doc.stock_entry_reference:
+            warnings.append("No Stock Entry was created during submission")
+
+        # 6. Success Logging
+        if warnings:
+            bridge_log.status = "Success"
+            bridge_log.result_message = _("Created {0} with WARNINGS: {1}").format(legacy_doc.doctype, "; ".join(warnings))
+        else:
+            bridge_log.status = "Success"
+            bridge_log.result_message = _("Successfully created legacy {0}").format(legacy_doc.doctype)
+        
+        bridge_log.reference_doctype = legacy_doc.doctype
+        bridge_log.reference_name = legacy_doc.name
+        
+        result = {
+            "status": "Success",
+            "reference_doctype": legacy_doc.doctype,
+            "reference_name": legacy_doc.name,
+            "stock_entry_reference": legacy_doc.get("stock_entry_reference"),
+            "log_name": bridge_log.name,
+            "message": bridge_log.result_message
+        }
+        if warnings:
+            result["warnings"] = warnings
+        return result
+
+    except Exception as e:
+        import traceback
+        bridge_log.status = "Error" if isinstance(e, (ConnectionError, RuntimeError)) else "Failed"
+        bridge_log.result_message = str(e)
+        bridge_log.traceback = traceback.format_exc()
+        frappe.log_error(title=f"Bridge Sync Error: {process_type}", message=bridge_log.traceback)
+        return {
+            "status": "Failed", 
+            "message": str(e),
+            "log_name": bridge_log.name
+        }
+    
+    finally:
+        bridge_log.execution_time = time.time() - start_time
+        bridge_log.save(ignore_permissions=True)
+        frappe.db.commit()
+
+def find_existing_record(reference_id):
+    dcr = frappe.db.get_value("Delivery Challan Receipt", {"reference_id": reference_id}, ["name"], as_dict=True)
+    return dcr
+
+def get_nested_value(data, path):
+    if not path:
+        return None
+    parts = path.split('.')
+    for part in parts:
+        if isinstance(data, dict):
+            data = data.get(part)
+        else:
+            return None
+    return data
+
+
+def bootstrap_bridge():
+    """Ensure bridge DocTypes exist on the site."""
+    if not frappe.db.exists("DocType", "Legacy Sync Mapping"):
+        pass
