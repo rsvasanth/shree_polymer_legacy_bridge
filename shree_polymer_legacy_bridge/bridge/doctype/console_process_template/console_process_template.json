@@ -36,7 +36,7 @@
     "index_web_pages_for_search": 1,
     "modified": "2026-02-17 17:17:00.000000",
     "modified_by": "Administrator",
-    "module": "Sync",
+    "module": "bridge",
     "name": "Console Process Template",
     "owner": "Administrator",
     "permissions": [
