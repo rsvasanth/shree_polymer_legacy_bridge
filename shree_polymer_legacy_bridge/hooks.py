@@ -83,7 +83,7 @@ app_license = "mit"
 # ------------
 
 # before_install = "shree_polymer_legacy_bridge.install.before_install"
-# after_install = "shree_polymer_legacy_bridge.install.after_install"
+after_install = "shree_polymer_legacy_bridge.install.after_install"
 
 # Uninstallation
 # ------------

@@ -1,0 +1,42 @@
+import frappe
+from frappe.custom.doctype.custom_field.custom_field import create_custom_field
+
+def after_install():
+    """Logic to run after the app is installed."""
+    create_custom_fields()
+    seed_mappings()
+
+def create_custom_fields():
+    """Add reference_id to Delivery Challan Receipt."""
+    if not frappe.db.exists("Custom Field", "Delivery Challan Receipt-reference_id"):
+        create_custom_field("Delivery Challan Receipt", dict(
+            fieldname="reference_id",
+            label="Console Reference ID",
+            fieldtype="Data",
+            insert_after="naming_series"
+        ))
+
+def seed_mappings():
+    """Seed the initial MIXING_PROCESS mapping."""
+    if not frappe.db.exists("Legacy Sync Mapping", "MIXING_PROCESS"):
+        mapping = frappe.get_doc({
+            "doctype": "Legacy Sync Mapping",
+            "console_process_code": "MIXING_PROCESS",
+            "legacy_doctype": "Delivery Challan Receipt",
+            "is_active": 1,
+            "field_mappings": [
+                {"console_field": None, "legacy_field": "inward_material_type", "default_value": "Compound"},
+                {"console_field": "stock_entry_data.posting_date", "legacy_field": "dc_receipt_date"},
+                {"console_field": "stock_entry_data.posting_time", "legacy_field": "mixing_time"},
+                {"console_field": "config.source_warehouse", "legacy_field": "source_warehouse"},
+                {"is_child_table": 1, "child_table_fieldname": "dc_items", "console_field": "stock_entry_data.items.item_code", "legacy_field": "item_code"},
+                {"is_child_table": 1, "child_table_fieldname": "dc_items", "console_field": "stock_entry_data.items.mix_barcode", "legacy_field": "scan_barcode"},
+                {"is_child_table": 1, "child_table_fieldname": "dc_items", "console_field": "stock_entry_data.items.qty", "legacy_field": "qty"},
+                {"is_child_table": 1, "child_table_fieldname": "dc_items", "console_field": "stock_entry_data.items.batch_no", "legacy_field": "batch_no"},
+                {"is_child_table": 1, "child_table_fieldname": "dc_items", "console_field": "stock_entry_data.fg_item", "legacy_field": "item_to_manufacture"},
+                {"is_child_table": 1, "child_table_fieldname": "dc_items", "console_field": "config.operation", "legacy_field": "operation"},
+                {"is_child_table": 1, "child_table_fieldname": "dc_items", "console_field": "reference_id", "legacy_field": "dc_no"}
+            ]
+        })
+        mapping.insert(ignore_permissions=True)
+        frappe.db.commit()

@@ -1,0 +1,91 @@
+{
+    "actions": [],
+    "allow_rename": 1,
+    "autoname": "hash",
+    "creation": "2026-02-18 13:20:00.000000",
+    "doctype": "DocType",
+    "editable_grid": 1,
+    "engine": "InnoDB",
+    "fields": [
+        {
+            "fieldname": "reference_id",
+            "fieldtype": "Data",
+            "in_list_view": 1,
+            "label": "Console Reference ID",
+            "reqd": 1
+        },
+        {
+            "fieldname": "process_type",
+            "fieldtype": "Data",
+            "in_list_view": 1,
+            "label": "Process Type"
+        },
+        {
+            "fieldname": "status",
+            "fieldtype": "Select",
+            "in_list_view": 1,
+            "label": "Sync Status",
+            "options": "Pending\nSuccess\nFailed\nError"
+        },
+        {
+            "fieldname": "incoming_payload",
+            "fieldtype": "Code",
+            "label": "Incoming Payload",
+            "options": "JSON"
+        },
+        {
+            "fieldname": "transformed_data",
+            "fieldtype": "Code",
+            "label": "Transformed Data",
+            "options": "JSON"
+        },
+        {
+            "fieldname": "result_message",
+            "fieldtype": "Text",
+            "label": "Result Message"
+        },
+        {
+            "fieldname": "reference_doctype",
+            "fieldtype": "Data",
+            "label": "Reference DocType"
+        },
+        {
+            "fieldname": "reference_name",
+            "fieldtype": "Data",
+            "label": "Reference Name"
+        },
+        {
+            "fieldname": "execution_time",
+            "fieldtype": "Float",
+            "label": "Execution Time (s)"
+        },
+        {
+            "fieldname": "traceback",
+            "fieldtype": "Code",
+            "label": "Error Traceback"
+        }
+    ],
+    "index_web_pages_for_search": 1,
+    "modified": "2026-02-18 13:20:00.000000",
+    "modified_by": "Administrator",
+    "module": "Sync",
+    "name": "Legacy Bridge Log",
+    "owner": "Administrator",
+    "permissions": [
+        {
+            "create": 1,
+            "delete": 1,
+            "email": 1,
+            "export": 1,
+            "print": 1,
+            "read": 1,
+            "report": 1,
+            "role": "System Manager",
+            "share": 1,
+            "write": 1
+        }
+    ],
+    "sort_field": "modified",
+    "sort_order": "DESC",
+    "states": []
+}
