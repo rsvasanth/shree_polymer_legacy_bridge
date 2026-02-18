@@ -244,6 +244,33 @@ def sync_process_template(template_data, mapping_data=None):
         return {"status": "Failed", "message": str(e)}
 
 
+@frappe.whitelist()
+def get_doctype_metadata(doctype_name):
+    """
+    Returns field metadata for a given DocType.
+    Used by the Console site to build sync mappings.
+    """
+    if not frappe.db.exists("DocType", doctype_name):
+        frappe.throw(_("DocType {0} not found").format(doctype_name))
+    
+    meta = frappe.get_meta(doctype_name)
+    fields = []
+    for f in meta.fields:
+        if f.fieldtype not in ["Section Break", "Column Break", "Button"]:
+            fields.append({
+                "fieldname": f.fieldname,
+                "label": f.label,
+                "fieldtype": f.fieldtype,
+                "options": f.options,
+                "reqd": f.reqd
+            })
+    
+    return {
+        "doctype": doctype_name,
+        "fields": fields
+    }
+
+
 def bootstrap_bridge():
     """Ensure bridge DocTypes exist on the site."""
     if not frappe.db.exists("DocType", "Legacy Sync Mapping"):
