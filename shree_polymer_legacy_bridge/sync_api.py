@@ -181,6 +181,69 @@ def get_nested_value(data, path):
     return data
 
 
+@frappe.whitelist()
+def sync_process_template(template_data, mapping_data=None):
+    """
+    Upsert a Console Process Template and its associated Legacy Sync Mapping.
+    Called from the Console site.
+    """
+    try:
+        if isinstance(template_data, str):
+            template_data = json.loads(template_data)
+        if isinstance(mapping_data, str) and mapping_data:
+            mapping_data = json.loads(mapping_data)
+
+        # 1. Upsert Console Process Template (simplified metadata)
+        process_code = template_data.get("process_code")
+        if not process_code:
+            frappe.throw(_("Missing process_code in template data"))
+
+        if frappe.db.exists("Console Process Template", process_code):
+            doc = frappe.get_doc("Console Process Template", process_code)
+        else:
+            doc = frappe.new_doc("Console Process Template")
+            doc.process_code = process_code
+        
+        doc.template_name = template_data.get("template_name")
+        doc.description = template_data.get("description")
+        doc.save(ignore_permissions=True)
+
+        # 2. Upsert Legacy Sync Mapping if provided
+        if mapping_data:
+            legacy_doctype = mapping_data.get("legacy_doctype")
+            if not legacy_doctype:
+                frappe.throw(_("Missing legacy_doctype in mapping data"))
+
+            if frappe.db.exists("Legacy Sync Mapping", process_code):
+                mapping = frappe.get_doc("Legacy Sync Mapping", process_code)
+            else:
+                mapping = frappe.new_doc("Legacy Sync Mapping")
+                mapping.console_process_code = process_code
+            
+            mapping.legacy_doctype = legacy_doctype
+            mapping.is_active = mapping_data.get("is_active", 1)
+            
+            # Update Field Mappings
+            mapping.set("field_mappings", [])
+            for row in mapping_data.get("field_mappings", []):
+                mapping.append("field_mappings", {
+                    "console_field": row.get("console_field"),
+                    "legacy_field": row.get("legacy_field"),
+                    "is_child_table": row.get("is_child_table"),
+                    "child_table_fieldname": row.get("child_table_fieldname"),
+                    "default_value": row.get("default_value")
+                })
+            
+            mapping.save(ignore_permissions=True)
+
+        frappe.db.commit()
+        return {"status": "Success", "message": _("Template and Mapping for {0} synced").format(process_code)}
+
+    except Exception as e:
+        frappe.log_error(title="sync_process_template", message=frappe.get_traceback())
+        return {"status": "Failed", "message": str(e)}
+
+
 def bootstrap_bridge():
     """Ensure bridge DocTypes exist on the site."""
     if not frappe.db.exists("DocType", "Legacy Sync Mapping"):
