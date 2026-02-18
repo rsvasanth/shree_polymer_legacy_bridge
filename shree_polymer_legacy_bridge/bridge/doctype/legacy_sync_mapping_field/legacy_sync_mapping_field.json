@@ -32,7 +32,6 @@
             "fieldtype": "Data",
             "in_list_view": 1,
             "label": "Console Field Key",
-            "reqd": 1,
             "description": "Key in the JSON payload (e.g., mixing_date)"
         },
         {
