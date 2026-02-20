@@ -25,10 +25,9 @@
         },
         {
             "fieldname": "legacy_doctype",
-            "fieldtype": "Link",
+            "fieldtype": "Data",
             "in_list_view": 1,
             "label": "Legacy DocType",
-            "options": "DocType",
             "reqd": 1
         },
         {
