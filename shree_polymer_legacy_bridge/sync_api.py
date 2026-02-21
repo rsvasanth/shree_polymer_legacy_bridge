@@ -68,11 +68,12 @@ def sync_process_transaction(payload, process_type, reference_id=None):
                 transformed_data[map_row.legacy_field] = value
             else:
                 # Handle Child Table replication Generic
-                child_path_parts = map_row.console_field.split('.')
-                parent_path = ".".join(child_path_parts[:-1])
-                field_name = child_path_parts[-1]
-                
-                rows = get_nested_value(payload_data, parent_path)
+                rows = None
+                if map_row.console_field:
+                    child_path_parts = map_row.console_field.split('.')
+                    parent_path = ".".join(child_path_parts[:-1])
+                    field_name = child_path_parts[-1]
+                    rows = get_nested_value(payload_data, parent_path)
                 
                 if isinstance(rows, list):
                     # Standard list-based replication
