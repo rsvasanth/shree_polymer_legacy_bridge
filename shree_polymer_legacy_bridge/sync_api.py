@@ -56,6 +56,16 @@ def sync_process_transaction(payload, process_type, reference_id=None):
         # Inject reference_id into payload_data so mapping engine can use it (e.g. for dc_no)
         payload_data["reference_id"] = reference_id or bridge_log.reference_id
         
+        # Backward compat: if stock_entry_data.consumption_items is missing,
+        # auto-generate it from stock_entry_data.items (filtering out finished goods)
+        se_data = payload_data.get("stock_entry_data", {})
+        if isinstance(se_data, dict) and not se_data.get("consumption_items"):
+            items = se_data.get("items", [])
+            if items:
+                se_data["consumption_items"] = [
+                    it for it in items if not it.get("is_finished_item")
+                ]
+        
         transformed_data = {}
         
         for map_row in mapping.field_mappings:
@@ -69,13 +79,14 @@ def sync_process_transaction(payload, process_type, reference_id=None):
             else:
                 # Handle Child Table replication Generic
                 rows = None
+                field_name = None
                 if map_row.console_field:
                     child_path_parts = map_row.console_field.split('.')
                     parent_path = ".".join(child_path_parts[:-1])
                     field_name = child_path_parts[-1]
                     rows = get_nested_value(payload_data, parent_path)
                 
-                if isinstance(rows, list):
+                if isinstance(rows, list) and field_name:
                     # Standard list-based replication
                     if map_row.child_table_fieldname not in transformed_data:
                         transformed_data[map_row.child_table_fieldname] = []
@@ -96,8 +107,10 @@ def sync_process_transaction(payload, process_type, reference_id=None):
                         transformed_data[map_row.child_table_fieldname][i][map_row.legacy_field] = val
                 else:
                     # Scalar to Child replication (apply same value to all rows)
-                    # This happens if console_field is a header value (e.g. fg_item)
-                    val = get_nested_value(payload_data, map_row.console_field)
+                    # This handles: header values (e.g. fg_item) AND default-only rows (console_field=None)
+                    val = None
+                    if map_row.console_field:
+                        val = get_nested_value(payload_data, map_row.console_field)
                     if val is None:
                         val = map_row.default_value
                     
