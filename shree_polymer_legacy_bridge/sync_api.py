@@ -26,22 +26,23 @@ def sync_process_transaction(payload, process_type, reference_id=None):
         if isinstance(payload, str):
             payload = json.loads(payload)
 
-        # 1. Check Idempotency
-        if reference_id:
-            existing = find_existing_record(reference_id)
-            if existing:
-                bridge_log.status = "Success"
-                bridge_log.result_message = _("Transaction already processed (Idempotent)")
-                bridge_log.reference_name = existing.name
-                bridge_log.reference_doctype = "Delivery Challan Receipt" 
-                bridge_log.execution_time = time.time() - start_time
-                bridge_log.save(ignore_permissions=True)
-                frappe.db.commit()
-                return {
-                    "status": "Success",
-                    "reference_name": existing.name,
-                    "message": bridge_log.result_message
-                }
+        # 1. Check Idempotency — G14/G15 fix: generic lookup (legacy doctype has no reference_id)
+        existing = find_existing_record(reference_id, payload=payload, process_type=process_type)
+        if existing:
+            # Determine the actual legacy doctype for the log
+            _legacy_dt = existing.get("doctype") or _get_legacy_doctype(process_type)
+            bridge_log.status = "Success"
+            bridge_log.result_message = _("Transaction already processed (Idempotent)")
+            bridge_log.reference_name = existing.name
+            bridge_log.reference_doctype = _legacy_dt
+            bridge_log.execution_time = time.time() - start_time
+            bridge_log.save(ignore_permissions=True)
+            frappe.db.commit()
+            return {
+                "status": "Success",
+                "reference_name": existing.name,
+                "message": bridge_log.result_message
+            }
 
         # 2. Get Mapping
         mapping = frappe.get_doc("Legacy Sync Mapping", process_type)
@@ -179,9 +180,52 @@ def sync_process_transaction(payload, process_type, reference_id=None):
         bridge_log.save(ignore_permissions=True)
         frappe.db.commit()
 
-def find_existing_record(reference_id):
-    dcr = frappe.db.get_value("Delivery Challan Receipt", {"reference_id": reference_id}, ["name"], as_dict=True)
-    return dcr
+
+def _get_legacy_doctype(process_type):
+    """Utility: look up legacy_doctype for a process_type from Legacy Sync Mapping."""
+    try:
+        return frappe.db.get_value("Legacy Sync Mapping", process_type, "legacy_doctype") or "Unknown"
+    except Exception:
+        return "Unknown"
+
+
+def find_existing_record(reference_id, payload=None, process_type=None):
+    """
+    Generic idempotency check.
+
+    MIXING_PROCESS (and others with reference_id):
+        → looks up Delivery Challan Receipt by reference_id field.
+
+    COMPOUND_INSPECTION:
+        → legacy doctype has no reference_id; fall back to
+          scan_compound + posting_date composite key.
+
+    Returns a dict with at least {'name': ..., 'doctype': ...} or None.
+    """
+    if process_type == "COMPOUND_INSPECTION":
+        if payload:
+            ctx = payload.get("context", payload) if isinstance(payload, dict) else {}
+            scan_compound = ctx.get("scan_compound")
+            posting_date  = ctx.get("posting_date")
+            if scan_compound and posting_date:
+                name = frappe.db.get_value(
+                    "Compound Inspection",
+                    {"scan_compound": scan_compound, "posting_date": posting_date},
+                    "name"
+                )
+                if name:
+                    return frappe._dict({"name": name, "doctype": "Compound Inspection"})
+        return None  # no composite key available → allow insert
+
+    # Default: MIXING_PROCESS and any other process with reference_id
+    if not reference_id:
+        return None
+    name = frappe.db.get_value(
+        "Delivery Challan Receipt", {"reference_id": reference_id}, "name"
+    )
+    if name:
+        return frappe._dict({"name": name, "doctype": "Delivery Challan Receipt"})
+    return None
 
 def get_nested_value(data, path):
     if not path:
