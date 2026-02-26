@@ -1,0 +1,166 @@
+"""
+Legacy Bridge Seeder
+
+Creates the Legacy Sync Mapping DocType with transformation fields,
+and seeds mappings for MIXING_PROCESS and COMPOUND_INSPECTION.
+
+Run: bench --site [site] execute legacy_bridge_seeder
+"""
+
+import frappe
+import json
+
+
+def run():
+    print("🔧 Setting up Legacy Bridge...")
+    
+    # 1. Create transformation custom fields on Legacy Sync Mapping Field
+    create_transformation_fields()
+    
+    # 2. Seed mappings
+    seed_mixing_process_mapping()
+    seed_compound_inspection_mapping()
+    
+    frappe.db.commit()
+    print("✅ Legacy Bridge setup complete!")
+
+
+def create_transformation_fields():
+    """Add value_map, condition, transform fields to mapping child table."""
+    from frappe.custom.doctype.custom_field.custom_field import create_custom_field
+    
+    fields = [
+        ("Legacy Sync Mapping Field", "value_map", "Code", 
+         "JSON: {'old_value': 'new_value'} for value transformations"),
+        ("Legacy Sync Mapping Field", "condition", "Small Text", 
+         "Python expression to evaluate (context available)"),
+        ("Legacy Sync Mapping Field", "transform", "Code", 
+         "Python code to compute value, use 'context' dict"),
+    ]
+    
+    for parent, fieldname, fieldtype, description in fields:
+        if not frappe.db.exists("Custom Field", f"{parent}-{fieldname}"):
+            create_custom_field(parent, {
+                "fieldname": fieldname,
+                "label": fieldname.replace("_", " ").title(),
+                "fieldtype": fieldtype,
+                "description": description
+            })
+            print(f"  ✅ Added {fieldname} field")
+        else:
+            print(f"  ⚠️  {fieldname} already exists")
+
+
+def seed_mixing_process_mapping():
+    """Seed MIXING_PROCESS → Delivery Challan Receipt mapping."""
+    
+    if not frappe.db.exists("Legacy Sync Mapping", "MIXING_PROCESS"):
+        mapping = frappe.get_doc({
+            "doctype": "Legacy Sync Mapping",
+            "name": "MIXING_PROCESS",
+            "console_process_code": "MIXING_PROCESS",
+            "legacy_doctype": "Delivery Challan Receipt",
+            "is_active": 1
+        })
+    else:
+        mapping = frappe.get_doc("Legacy Sync Mapping", "MIXING_PROCESS")
+        mapping.set("field_mappings", [])
+    
+    # Header field mappings
+    header_mappings = [
+        {"console_field": "reference_id", "legacy_field": "reference_id"},
+        {"console_field": "context.posting_date", "legacy_field": "dc_receipt_date"},
+        {"console_field": "context.posting_time", "legacy_field": "mixing_time"},
+        {"console_field": "config.source_warehouse", "legacy_field": "source_warehouse"},
+        {"console_field": "context.inward_material_type", "legacy_field": "inward_material_type", 
+         "default_value": "Compound"},
+    ]
+    
+    # Child table mappings
+    child_mappings = [
+        {"console_field": "stock_entry_data.items.item_code", "legacy_field": "item_code",
+         "is_child_table": 1, "child_table_fieldname": "dc_items"},
+        {"console_field": "stock_entry_data.items.mix_barcode", "legacy_field": "scan_barcode",
+         "is_child_table": 1, "child_table_fieldname": "dc_items"},
+        {"console_field": "stock_entry_data.items.qty", "legacy_field": "qty",
+         "is_child_table": 1, "child_table_fieldname": "dc_items"},
+        {"console_field": "stock_entry_data.items.batch_no", "legacy_field": "batch_no",
+         "is_child_table": 1, "child_table_fieldname": "dc_items"},
+        {"console_field": "stock_entry_data.items.spp_batch_number", "legacy_field": "spp_batch_number",
+         "is_child_table": 1, "child_table_fieldname": "dc_items"},
+        {"console_field": "stock_entry_data.fg_item", "legacy_field": "item_to_manufacture",
+         "is_child_table": 1, "child_table_fieldname": "dc_items"},
+        {"console_field": "config.operation", "legacy_field": "operation",
+         "is_child_table": 1, "child_table_fieldname": "dc_items"},
+    ]
+    
+    for m in header_mappings + child_mappings:
+        mapping.append("field_mappings", m)
+    
+    mapping.save(ignore_permissions=True)
+    print("  ✅ MIXING_PROCESS mapping seeded")
+
+
+def seed_compound_inspection_mapping():
+    """Seed COMPOUND_INSPECTION → Compound Inspection mapping with transformations."""
+    
+    if not frappe.db.exists("Legacy Sync Mapping", "COMPOUND_INSPECTION"):
+        mapping = frappe.get_doc({
+            "doctype": "Legacy Sync Mapping",
+            "name": "COMPOUND_INSPECTION",
+            "console_process_code": "COMPOUND_INSPECTION",
+            "legacy_doctype": "Compound Inspection",
+            "is_active": 1
+        })
+    else:
+        mapping = frappe.get_doc("Legacy Sync Mapping", "COMPOUND_INSPECTION")
+        mapping.set("field_mappings", [])
+    
+    # Warehouse transformation: Console warehouse → Legacy warehouse
+    warehouse_map = json.dumps({
+        "Compound Inspection - SPP": "U3-Store - SPP INDIA",
+        "Compound Inspection - SPP INDIA": "U3-Store - SPP INDIA"
+    })
+    
+    # Header field mappings
+    header_mappings = [
+        {"console_field": "context.scan_compound", "legacy_field": "scan_compound"},
+        {"console_field": "context.scan_employee", "legacy_field": "scan_employee"},
+        {"console_field": "context.compound_ref", "legacy_field": "compound_ref"},
+        {"console_field": "context.posting_date", "legacy_field": "posting_date"},
+        {"console_field": "context.sample_weight", "legacy_field": "qty"},
+        {"console_field": "context.cavity_no", "legacy_field": "cavity_no"},
+        # Warehouse transformation
+        {"console_field": "context.from_warehouse", "legacy_field": "source_warehouse",
+         "value_map": warehouse_map},
+    ]
+    
+    # QC readings - map from parameters array
+    qc_mappings = [
+        {"console_field": "context.parameters[0].observed", "legacy_field": "hardness_observed",
+         "condition": "context.parameters and len(context.parameters) > 0"},
+        {"console_field": "context.parameters[1].observed", "legacy_field": "sg_observed",
+         "condition": "context.parameters and len(context.parameters) > 1"},
+        {"console_field": "context.parameters[2].observed", "legacy_field": "ts2_observed",
+         "condition": "context.parameters and len(context.parameters) > 2"},
+        {"console_field": "context.parameters[3].observed", "legacy_field": "tc_90_observed",
+         "condition": "context.parameters and len(context.parameters) > 3"},
+    ]
+    
+    # Quality approver (only when Accepted)
+    approver_mappings = [
+        {"console_field": "context.status", "legacy_field": "quality_approver_readings",
+         "condition": "context.get('status') == 'Accepted'"},
+        {"console_field": "context.quality_approver", "legacy_field": "scan_quality_approver",
+         "condition": "context.get('status') == 'Accepted'"},
+    ]
+    
+    for m in header_mappings + qc_mappings + approver_mappings:
+        mapping.append("field_mappings", m)
+    
+    mapping.save(ignore_permissions=True)
+    print("  ✅ COMPOUND_INSPECTION mapping seeded")
+
+
+if __name__ == "__main__":
+    run()
