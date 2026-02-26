@@ -3,6 +3,51 @@ import json
 import time
 from frappe import _
 
+# Warehouse mapping for transformation
+WAREHOUSE_MAP = {
+    # Console warehouse → Legacy warehouse
+    "Compound Inspection - SPP": "U3-Store - SPP INDIA",
+    "Compound Inspection - SPP INDIA": "U3-Store - SPP INDIA",
+}
+
+
+def _transform_value(value, value_map_json, field_name):
+    """Apply value transformations from JSON map."""
+    if not value or not value_map_json:
+        return value
+    
+    try:
+        value_map = json.loads(value_map_json)
+        return value_map.get(str(value), value_map.get(value, value))
+    except:
+        return value
+
+
+def _eval_condition(condition, context):
+    """Evaluate a condition against the payload context."""
+    if not condition:
+        return True
+    
+    try:
+        # Safe eval with limited globals
+        return eval(condition, {"__builtins__": {}}, context)
+    except:
+        return True  # Fail safe: include if condition can't be evaluated
+
+
+def _compute_transform(transform_code, value, context):
+    """Compute a value using Python code."""
+    if not transform_code:
+        return value
+    
+    try:
+        local_context = dict(context)
+        local_context['_value'] = value
+        result = eval(transform_code, {"__builtins__": {}}, local_context)
+        return result
+    except:
+        return value
+
 @frappe.whitelist()
 def sync_process_transaction(payload, process_type, reference_id=None):
     """
@@ -70,10 +115,20 @@ def sync_process_transaction(payload, process_type, reference_id=None):
         transformed_data = {}
         
         for map_row in mapping.field_mappings:
+            # Check condition first
+            if not _eval_condition(map_row.condition, payload_data):
+                continue
+                
             if not map_row.is_child_table:
                 value = get_nested_value(payload_data, map_row.console_field)
                 if value is None:
                     value = map_row.default_value
+                
+                # Apply value transformation (e.g., warehouse mapping)
+                value = _transform_value(value, map_row.value_map, map_row.legacy_field)
+                
+                # Apply compute transformation
+                value = _compute_transform(map_row.transform, value, payload_data)
                 
                 legacy_doc.set(map_row.legacy_field, value)
                 transformed_data[map_row.legacy_field] = value
@@ -93,6 +148,10 @@ def sync_process_transaction(payload, process_type, reference_id=None):
                         transformed_data[map_row.child_table_fieldname] = []
                     
                     for i, row_data in enumerate(rows):
+                        # Skip if row doesn't meet condition
+                        if not _eval_condition(map_row.condition, row_data):
+                            continue
+                            
                         # Find or create child row
                         if i >= len(legacy_doc.get(map_row.child_table_fieldname)):
                             child_row = legacy_doc.append(map_row.child_table_fieldname, {})
@@ -103,6 +162,10 @@ def sync_process_transaction(payload, process_type, reference_id=None):
                         val = row_data.get(field_name)
                         if val is None:
                             val = map_row.default_value
+                        
+                        # Apply transformations
+                        val = _transform_value(val, map_row.value_map, map_row.legacy_field)
+                        val = _compute_transform(map_row.transform, val, row_data)
                         
                         child_row.set(map_row.legacy_field, val)
                         transformed_data[map_row.child_table_fieldname][i][map_row.legacy_field] = val
