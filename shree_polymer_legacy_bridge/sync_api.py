@@ -182,7 +182,7 @@ def sync_process_transaction(payload, process_type, reference_id=None):
                         existing_rows = legacy_doc.get(map_row.child_table_fieldname)
                         if existing_rows:
                             if map_row.child_table_fieldname not in transformed_data:
-                                transformed_data[map_row.child_table_fieldname] = [{}] * len(existing_rows)
+                                transformed_data[map_row.child_table_fieldname] = [{} for _ in range(len(existing_rows))]
 
                             for i, child_row in enumerate(existing_rows):
                                 child_row.set(map_row.legacy_field, val)

@@ -84,7 +84,7 @@ def seed_mixing_process_mapping():
          "is_child_table": 1, "child_table_fieldname": "dc_items"},
          
         # Map scan_barcode from the header configuration since all materials scanned are for this single barcode
-        {"console_field": "config.scan_barcode", "legacy_field": "scan_barcode",
+        {"console_field": "stock_entry_data.consumption_items.mix_barcode", "legacy_field": "scan_barcode",
          "is_child_table": 1, "child_table_fieldname": "dc_items"},
 
         {"console_field": "stock_entry_data.consumption_items.qty", "legacy_field": "qty",
