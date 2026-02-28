@@ -67,27 +67,35 @@ def seed_mixing_process_mapping():
         mapping = frappe.get_doc("Legacy Sync Mapping", "MIXING_PROCESS")
         mapping.set("field_mappings", [])
     
+    # Warehouse transformation: Console warehouse -> Legacy warehouse
+    warehouse_map = json.dumps({
+        "U3-Store - SPP INDIA": "Store - SPP INDIA",
+        "U3-Mixing - SPP INDIA": "Mixing Unit - SPP INDIA",
+        "Mixing Unit - SPP INDIA": "Mixing Unit - SPP INDIA",
+        "Store - SPP INDIA": "Store - SPP INDIA"
+    })
+
     # Header field mappings
     header_mappings = [
         {"console_field": "reference_id", "legacy_field": "reference_id"},
         {"console_field": "context.posting_date", "legacy_field": "dc_receipt_date"},
         {"console_field": "context.posting_time", "legacy_field": "mixing_time"},
-        {"console_field": "config.source_warehouse", "legacy_field": "source_warehouse"},
+        {"console_field": "config.source_warehouse", "legacy_field": "source_warehouse", "value_map": warehouse_map},
         {"console_field": "context.inward_material_type", "legacy_field": "inward_material_type", 
          "default_value": "Compound"},
     ]
     
     # Child table mappings
     child_mappings = [
-        {"console_field": "stock_entry_data.items.item_code", "legacy_field": "item_code",
+        {"console_field": "stock_entry_data.consumption_items.item_code", "legacy_field": "item_code",
          "is_child_table": 1, "child_table_fieldname": "dc_items"},
-        {"console_field": "stock_entry_data.items.mix_barcode", "legacy_field": "scan_barcode",
+        {"console_field": "stock_entry_data.consumption_items.mix_barcode", "legacy_field": "scan_barcode",
          "is_child_table": 1, "child_table_fieldname": "dc_items"},
-        {"console_field": "stock_entry_data.items.qty", "legacy_field": "qty",
+        {"console_field": "stock_entry_data.consumption_items.qty", "legacy_field": "qty",
          "is_child_table": 1, "child_table_fieldname": "dc_items"},
-        {"console_field": "stock_entry_data.items.batch_no", "legacy_field": "batch_no",
+        {"console_field": "stock_entry_data.consumption_items.batch_no", "legacy_field": "batch_no",
          "is_child_table": 1, "child_table_fieldname": "dc_items"},
-        {"console_field": "stock_entry_data.items.spp_batch_number", "legacy_field": "spp_batch_number",
+        {"console_field": "stock_entry_data.consumption_items.spp_batch_number", "legacy_field": "spp_batch_number",
          "is_child_table": 1, "child_table_fieldname": "dc_items"},
         {"console_field": "stock_entry_data.fg_item", "legacy_field": "item_to_manufacture",
          "is_child_table": 1, "child_table_fieldname": "dc_items"},

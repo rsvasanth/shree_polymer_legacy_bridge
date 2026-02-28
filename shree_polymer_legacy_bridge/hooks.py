@@ -84,6 +84,7 @@ app_license = "mit"
 
 # before_install = "shree_polymer_legacy_bridge.install.before_install"
 after_install = "shree_polymer_legacy_bridge.install.after_install"
+after_migrate = "shree_polymer_legacy_bridge.legacy_bridge_seeder.run"
 
 # Uninstallation
 # ------------
