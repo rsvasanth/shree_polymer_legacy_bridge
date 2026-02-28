@@ -62,6 +62,7 @@ def seed_mixing_process_mapping():
             "legacy_doctype": "Delivery Challan Receipt",
             "is_active": 1
         })
+        is_new_mixing = True
     else:
         mapping = frappe.get_doc("Legacy Sync Mapping", "MIXING_PROCESS")
         mapping.set("field_mappings", [])
@@ -97,7 +98,10 @@ def seed_mixing_process_mapping():
     for m in header_mappings + child_mappings:
         mapping.append("field_mappings", m)
     
-    mapping.save(ignore_permissions=True)
+    if locals().get("is_new_mixing"):
+        mapping.insert(ignore_permissions=True)
+    else:
+        mapping.save(ignore_permissions=True)
     print("  ✅ MIXING_PROCESS mapping seeded")
 
 
@@ -112,6 +116,7 @@ def seed_compound_inspection_mapping():
             "legacy_doctype": "Compound Inspection",
             "is_active": 1
         })
+        is_new_compound = True
     else:
         mapping = frappe.get_doc("Legacy Sync Mapping", "COMPOUND_INSPECTION")
         mapping.set("field_mappings", [])
@@ -158,7 +163,10 @@ def seed_compound_inspection_mapping():
     for m in header_mappings + qc_mappings + approver_mappings:
         mapping.append("field_mappings", m)
     
-    mapping.save(ignore_permissions=True)
+    if locals().get("is_new_compound"):
+        mapping.insert(ignore_permissions=True)
+    else:
+        mapping.save(ignore_permissions=True)
     print("  ✅ COMPOUND_INSPECTION mapping seeded")
 
 
