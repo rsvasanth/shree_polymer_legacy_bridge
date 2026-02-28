@@ -138,13 +138,11 @@ after_migrate = "shree_polymer_legacy_bridge.legacy_bridge_seeder.run"
 # ---------------
 # Hook on document methods and events
 
-# doc_events = {
-# 	"*": {
-# 		"on_update": "method",
-# 		"on_cancel": "method",
-# 		"on_trash": "method"
-# 	}
-# }
+doc_events = {
+	"Delivery Challan Receipt": {
+		"before_submit": "shree_polymer_legacy_bridge.sync_api.populate_dc_receipt_fields"
+	}
+}
 
 # Scheduled Tasks
 # ---------------

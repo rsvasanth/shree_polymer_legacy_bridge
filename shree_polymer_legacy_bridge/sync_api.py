@@ -396,3 +396,35 @@ def bootstrap_bridge():
     """Ensure bridge DocTypes exist on the site."""
     if not frappe.db.exists("DocType", "Legacy Sync Mapping"):
         pass
+
+def populate_dc_receipt_fields(doc, method):
+    """
+    Called before_submit on Delivery Challan Receipt from the Legacy Bridge.
+    This populates the derived fields required by `on_submit` that the bridge
+    payload normally lacks.
+    We call the `validate_barcode` logic that the legacy UI normally calls.
+    """
+    if not hasattr(doc, 'dc_items'):
+        return
+        
+    for row in doc.dc_items:
+        if row.scan_barcode and row.item_code and (not row.dc_no or not row.operation or row.is_batch_item is None):
+            barcode_details = frappe.call(
+                "shree_polymer_custom_app.shree_polymer_custom_app.api.validate_barcode",
+                **{"batch_code": row.scan_barcode, "item": row.item_code}
+            )
+            
+            if barcode_details and barcode_details.get("status") == "success":
+                st_details = barcode_details.get("st_details", [])
+                if st_details and len(st_details) > 0:
+                    st_detail = st_details[0]
+                    
+                    if not row.dc_no:
+                        row.dc_no = st_detail.get('dc_no')
+                    if not row.operation:
+                        row.operation = st_detail.get('operation')
+                    if not row.item_to_manufacture:
+                        row.item_to_manufacture = st_detail.get('bom_item')
+                    if row.is_batch_item is None or str(row.is_batch_item) == "None":
+                        row.is_batch_item = st_detail.get('is_batch_item')
+

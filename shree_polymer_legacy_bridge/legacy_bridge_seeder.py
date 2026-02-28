@@ -67,20 +67,13 @@ def seed_mixing_process_mapping():
         mapping = frappe.get_doc("Legacy Sync Mapping", "MIXING_PROCESS")
         mapping.set("field_mappings", [])
     
-    # Warehouse transformation: Console warehouse -> Legacy warehouse
-    warehouse_map = json.dumps({
-        "U3-Store - SPP INDIA": "Store - SPP INDIA",
-        "U3-Mixing - SPP INDIA": "Mixing Unit - SPP INDIA",
-        "Mixing Unit - SPP INDIA": "Mixing Unit - SPP INDIA",
-        "Store - SPP INDIA": "Store - SPP INDIA"
-    })
-
     # Header field mappings
     header_mappings = [
         {"console_field": "reference_id", "legacy_field": "reference_id"},
-        {"console_field": "context.posting_date", "legacy_field": "dc_receipt_date"},
-        {"console_field": "context.posting_time", "legacy_field": "mixing_time"},
-        {"console_field": "config.source_warehouse", "legacy_field": "source_warehouse", "value_map": warehouse_map},
+        {"console_field": "stock_entry_data.posting_date", "legacy_field": "dc_receipt_date"},
+        {"console_field": "stock_entry_data.posting_time", "legacy_field": "mixing_time"},
+        {"console_field": "config.source_warehouse", "legacy_field": "source_warehouse"},
+
         {"console_field": "context.inward_material_type", "legacy_field": "inward_material_type", 
          "default_value": "Compound"},
     ]
