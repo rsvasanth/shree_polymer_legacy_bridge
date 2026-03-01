@@ -127,41 +127,37 @@ def seed_compound_inspection_mapping():
     
     # Warehouse transformation: Console warehouse → Legacy warehouse
     warehouse_map = json.dumps({
-        "Compound Inspection - SPP": "U3-Store - SPP INDIA",
         "Compound Inspection - SPP INDIA": "U3-Store - SPP INDIA"
     })
     
     # Header field mappings
     header_mappings = [
-        {"console_field": "context.scan_compound", "legacy_field": "scan_compound"},
-        {"console_field": "context.scan_employee", "legacy_field": "scan_employee"},
-        {"console_field": "context.compound_ref", "legacy_field": "compound_ref"},
-        {"console_field": "context.posting_date", "legacy_field": "posting_date"},
-        {"console_field": "context.sample_weight", "legacy_field": "qty"},
-        {"console_field": "context.cavity_no", "legacy_field": "cavity_no"},
+        {"console_field": "context.compound_inspection_data.scan_compound", "legacy_field": "scan_compound"},
+        # Operator mapping - console sends operator_id
+        {"console_field": "context.compound_inspection_data.operator_id", "legacy_field": "scan_employee"},
+        {"console_field": "context.compound_inspection_data.compound_ref", "legacy_field": "compound_ref"},
+        {"console_field": "context.compound_inspection_data.posting_date", "legacy_field": "posting_date"},
+        {"console_field": "context.compound_inspection_data.batch_qty", "legacy_field": "qty"},
+        {"console_field": "context.compound_inspection_data.cavity_no", "legacy_field": "cavity_no"},
         # Warehouse transformation
-        {"console_field": "context.from_warehouse", "legacy_field": "source_warehouse",
+        {"console_field": "context.compound_inspection_data.source_warehouse", "legacy_field": "source_warehouse",
          "value_map": warehouse_map},
     ]
     
     # QC readings - map from parameters array
     qc_mappings = [
-        {"console_field": "context.parameters[0].observed", "legacy_field": "hardness_observed",
-         "condition": "context.parameters and len(context.parameters) > 0"},
-        {"console_field": "context.parameters[1].observed", "legacy_field": "sg_observed",
-         "condition": "context.parameters and len(context.parameters) > 1"},
-        {"console_field": "context.parameters[2].observed", "legacy_field": "ts2_observed",
-         "condition": "context.parameters and len(context.parameters) > 2"},
-        {"console_field": "context.parameters[3].observed", "legacy_field": "tc_90_observed",
-         "condition": "context.parameters and len(context.parameters) > 3"},
+        {"console_field": "context.compound_inspection_data.hardness_observed", "legacy_field": "hardness_observed"},
+        {"console_field": "context.compound_inspection_data.sg_observed", "legacy_field": "sg_observed"},
+        {"console_field": "context.compound_inspection_data.ts2_observed", "legacy_field": "ts2_observed"},
+        {"console_field": "context.compound_inspection_data.tc_90_observed", "legacy_field": "tc_90_observed"},
     ]
     
     # Quality approver (only when Accepted)
     approver_mappings = [
-        {"console_field": "context.status", "legacy_field": "quality_approver_readings",
-         "condition": "context.get('status') == 'Accepted'"},
-        {"console_field": "context.quality_approver", "legacy_field": "scan_quality_approver",
-         "condition": "context.get('status') == 'Accepted'"},
+        {"console_field": "context.compound_inspection_data.status", "legacy_field": "quality_approver_readings",
+         "condition": "context.get('compound_inspection_data', {}).get('status') == 'Accepted'"},
+        {"console_field": "context.compound_inspection_data.quality_approver_id", "legacy_field": "scan_quality_approver",
+         "condition": "context.get('compound_inspection_data', {}).get('status') == 'Accepted'"},
     ]
     
     for m in header_mappings + qc_mappings + approver_mappings:
