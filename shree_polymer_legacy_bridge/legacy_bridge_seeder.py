@@ -67,6 +67,11 @@ def seed_mixing_process_mapping():
         mapping = frappe.get_doc("Legacy Sync Mapping", "MIXING_PROCESS")
         mapping.set("field_mappings", [])
     
+    inward_material_map = json.dumps({
+        "Master Batch Mixing": "Master Batch",
+        "Final Batch Mixing": "Compound"
+    })
+
     # Header field mappings
     header_mappings = [
         {"console_field": "reference_id", "legacy_field": "reference_id"},
@@ -74,8 +79,8 @@ def seed_mixing_process_mapping():
         {"console_field": "stock_entry_data.posting_time", "legacy_field": "mixing_time"},
         {"console_field": "config.source_warehouse", "legacy_field": "source_warehouse"},
 
-        {"console_field": "context.inward_material_type", "legacy_field": "inward_material_type", 
-         "default_value": "Compound"},
+        {"console_field": "config.operation", "legacy_field": "inward_material_type", 
+         "value_map": inward_material_map, "default_value": "Compound"},
     ]
     
     # Child table mappings
