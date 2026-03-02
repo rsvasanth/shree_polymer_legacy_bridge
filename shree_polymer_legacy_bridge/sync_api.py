@@ -410,12 +410,12 @@ def populate_dc_receipt_fields(doc, method):
     for row in doc.dc_items:
         if row.scan_barcode and row.item_code and (not row.dc_no or not row.operation or row.is_batch_item is None):
             barcode_details = frappe.call(
-                "shree_polymer_custom_app.shree_polymer_custom_app.api.validate_barcode",
-                **{"batch_code": row.scan_barcode, "item": row.item_code}
+                "shree_polymer_custom_app.shree_polymer_custom_app.doctype.delivery_challan_receipt.delivery_challan_receipt.validate_barcode",
+                **{"batch_no": row.scan_barcode, "warehouse": "U3-Store - SPP INDIA", "is_internal_mixing": 0}
             )
             
-            if barcode_details and barcode_details.get("status") == "success":
-                st_details = barcode_details.get("st_details", [])
+            if barcode_details and barcode_details.get("status") == "success" or barcode_details.get("status") == "Success":
+                st_details = barcode_details.get("stock", [])
                 if st_details and len(st_details) > 0:
                     st_detail = st_details[0]
                     
