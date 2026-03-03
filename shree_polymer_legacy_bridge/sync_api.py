@@ -456,33 +456,53 @@ def populate_compound_inspection_fields(doc):
         return
 
     # Find the draft Manufacture SE for this compound barcode
+    # Robust lookup: check both mix_barcode AND batch_no (native)
+    filters = {
+        "is_finished_item": 1,
+        "docstatus": 0,                       # DRAFT — kept so CI can submit it
+    }
+    
     row = frappe.db.get_value(
         "Stock Entry Detail",
-        {
-            "mix_barcode": barcode,
-            "is_finished_item": 1,
-            "docstatus": 0,                      # DRAFT — kept so CI can submit it
-        },
+        dict(filters, mix_barcode=barcode),
         ["parent", "source_ref_document", "source_ref_id"],
         as_dict=True,
         order_by="creation desc"
     )
+    
+    if not row:
+        row = frappe.db.get_value(
+            "Stock Entry Detail",
+            dict(filters, batch_no=barcode),
+            ["parent", "source_ref_document", "source_ref_id"],
+            as_dict=True,
+            order_by="creation desc"
+        )
 
     if row:
         if not doc.stock_id:
             doc.stock_id = row.parent
         if not doc.dc_receipt_id and row.source_ref_id:
             doc.dc_receipt_id = row.source_ref_id
+        
         frappe.log_error(
-            title="populate_compound_inspection_fields",
-            message=f"Resolved stock_id={row.parent}, dc_receipt_id={row.source_ref_id} for barcode={barcode}"
+            title="Legacy Bridge CI Population SUCCESS",
+            message=f"Barcode: {barcode}\nResolved stock_id: {row.parent}\nResolved dc_receipt_id: {row.source_ref_id}"
         )
     else:
+        # Get some context for logging why it failed
+        recent_drafts = frappe.db.get_all(
+            "Stock Entry Detail",
+            filters={"is_finished_item": 1, "docstatus": 0},
+            fields=["parent", "mix_barcode", "batch_no"],
+            limit=5,
+            order_by="creation desc"
+        )
         frappe.log_error(
-            title="populate_compound_inspection_fields",
+            title="Legacy Bridge CI Population FAILED",
             message=(
-                f"No draft Stock Entry found for barcode={barcode}.\n"
-                f"Expected a DRAFT Manufacture SE with mix_barcode={barcode}.\n"
-                f"Ensure the DCR was properly submitted on the legacy site first."
+                f"No draft Stock Entry found on legacy site for barcode: {barcode}\n\n"
+                f"Recent Draft SE Details:\n{json.dumps(recent_drafts, indent=2)}\n\n"
+                f"Ensure the Mixing DCR was submitted on this site first."
             )
         )
