@@ -140,10 +140,14 @@ def seed_compound_inspection_mapping():
         {"console_field": "compound_inspection_data.scan_compound", "legacy_field": "scan_compound"},
         # Operator mapping - console sends operator_id
         {"console_field": "compound_inspection_data.operator_id", "legacy_field": "scan_employee"},
+        {"console_field": "compound_inspection_data.operator_id", "legacy_field": "operator_id"},
+        {"console_field": "compound_inspection_data.operator_name", "legacy_field": "operator_name"},
+        {"console_field": "compound_inspection_data.batch_no", "legacy_field": "batch_no"},
         {"console_field": "compound_inspection_data.compound_ref", "legacy_field": "compound_ref"},
         {"console_field": "compound_inspection_data.posting_date", "legacy_field": "posting_date"},
         {"console_field": "compound_inspection_data.batch_qty", "legacy_field": "qty"},
         {"console_field": "compound_inspection_data.cavity_no", "legacy_field": "cavity_no"},
+        {"console_field": "compound_inspection_data.dc_receipt_id", "legacy_field": "dc_receipt_id"},
         # Warehouse transformation
         {"console_field": "compound_inspection_data.source_warehouse", "legacy_field": "source_warehouse",
          "value_map": warehouse_map},
