@@ -152,9 +152,16 @@ def seed_compound_inspection_mapping():
     # QC readings - map from parameters array
     qc_mappings = [
         {"console_field": "compound_inspection_data.hardness_observed", "legacy_field": "hardness_observed"},
+        {"console_field": "compound_inspection_data.no_enough_hardness", "legacy_field": "no_enough_hardness"},
+        
         {"console_field": "compound_inspection_data.sg_observed", "legacy_field": "sg_observed"},
+        {"console_field": "compound_inspection_data.no_enough_sg", "legacy_field": "no_enough_sg"},
+        
         {"console_field": "compound_inspection_data.ts2_observed", "legacy_field": "ts2_observed"},
+        {"console_field": "compound_inspection_data.no_enough_ts2", "legacy_field": "no_enough_ts2"},
+        
         {"console_field": "compound_inspection_data.tc_90_observed", "legacy_field": "tc_90_observed"},
+        {"console_field": "compound_inspection_data.no_enough_tc90", "legacy_field": "no_enough_tc90"},
     ]
     
     # Quality approver (only when Accepted)
