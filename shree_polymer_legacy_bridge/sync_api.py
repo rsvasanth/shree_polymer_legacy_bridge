@@ -190,6 +190,11 @@ def sync_process_transaction(payload, process_type, reference_id=None):
                                 if i < len(transformed_data[map_row.child_table_fieldname]):
                                     transformed_data[map_row.child_table_fieldname][i][map_row.legacy_field] = val
 
+        # Process-specific pre-insert enrichment
+        # (mirrors populate_dc_receipt_fields for DCR)
+        if process_type == "COMPOUND_INSPECTION":
+            populate_compound_inspection_fields(legacy_doc)
+
         bridge_log.transformed_data = json.dumps(transformed_data, indent=4, default=str)
         bridge_log.save(ignore_permissions=True)
 
@@ -428,3 +433,56 @@ def populate_dc_receipt_fields(doc, method):
                     if row.is_batch_item is None or str(row.is_batch_item) == "None":
                         row.is_batch_item = st_detail.get('is_batch_item')
 
+def populate_compound_inspection_fields(doc):
+    """
+    Pre-insert hook for Compound Inspection.
+
+    Mirrors populate_dc_receipt_fields for DCR:
+    - Looks up the draft Manufacture Stock Entry on the legacy site that was
+      created when the DCR was submitted (make_stock_entry keeps compound SE
+      as DRAFT when item_group == 'Compound').
+    - Populates doc.stock_id  = SE name  (required by CI validate())
+    - Populates doc.dc_receipt_id = DCR name (required by CI on_submit())
+
+    The lookup uses the scan_compound barcode (stored in mix_barcode on the
+    legacy Stock Entry Detail row for the finished compound item).
+    """
+    barcode = doc.get("scan_compound")
+    if not barcode:
+        frappe.log_error(
+            title="populate_compound_inspection_fields",
+            message="scan_compound is empty — cannot resolve stock_id"
+        )
+        return
+
+    # Find the draft Manufacture SE for this compound barcode
+    row = frappe.db.get_value(
+        "Stock Entry Detail",
+        {
+            "mix_barcode": barcode,
+            "is_finished_item": 1,
+            "docstatus": 0,                      # DRAFT — kept so CI can submit it
+        },
+        ["parent", "source_ref_document", "source_ref_id"],
+        as_dict=True,
+        order_by="creation desc"
+    )
+
+    if row:
+        if not doc.stock_id:
+            doc.stock_id = row.parent
+        if not doc.dc_receipt_id and row.source_ref_id:
+            doc.dc_receipt_id = row.source_ref_id
+        frappe.log_error(
+            title="populate_compound_inspection_fields",
+            message=f"Resolved stock_id={row.parent}, dc_receipt_id={row.source_ref_id} for barcode={barcode}"
+        )
+    else:
+        frappe.log_error(
+            title="populate_compound_inspection_fields",
+            message=(
+                f"No draft Stock Entry found for barcode={barcode}.\n"
+                f"Expected a DRAFT Manufacture SE with mix_barcode={barcode}.\n"
+                f"Ensure the DCR was properly submitted on the legacy site first."
+            )
+        )
