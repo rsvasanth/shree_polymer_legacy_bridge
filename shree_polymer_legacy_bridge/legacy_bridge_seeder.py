@@ -79,7 +79,7 @@ def seed_mixing_process_mapping():
         {"console_field": "stock_entry_data.posting_time", "legacy_field": "mixing_time"},
         {"console_field": "config.source_warehouse", "legacy_field": "source_warehouse"},
 
-        {"console_field": "config.operation", "legacy_field": "inward_material_type", 
+        {"console_field": "work_order_data.operation", "legacy_field": "inward_material_type", 
          "value_map": inward_material_map, "default_value": "Compound"},
     ]
     
@@ -100,7 +100,9 @@ def seed_mixing_process_mapping():
          "is_child_table": 1, "child_table_fieldname": "dc_items"},
         {"console_field": "stock_entry_data.fg_item", "legacy_field": "item_to_manufacture",
          "is_child_table": 1, "child_table_fieldname": "dc_items"},
-        {"console_field": "config.operation", "legacy_field": "operation",
+        {"console_field": "work_order_data.operation", "legacy_field": "operation",
+         "is_child_table": 1, "child_table_fieldname": "dc_items"},
+        {"console_field": None, "legacy_field": "dc_no", "default_value": "",
          "is_child_table": 1, "child_table_fieldname": "dc_items"},
     ]
     
