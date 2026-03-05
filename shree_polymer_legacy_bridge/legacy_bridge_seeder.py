@@ -88,9 +88,11 @@ def seed_mixing_process_mapping():
         {"console_field": "stock_entry_data.consumption_items.item_code", "legacy_field": "item_code",
          "is_child_table": 1, "child_table_fieldname": "dc_items"},
          
-        # Map scan_barcode from the header configuration since all materials scanned are for this single barcode
+        # scan_barcode: use mix_barcode; fall back to batch_no when mix_barcode is absent
+        # (e.g. MB items received from Ops inventory without a physical SPP barcode scan)
         {"console_field": "stock_entry_data.consumption_items.mix_barcode", "legacy_field": "scan_barcode",
-         "is_child_table": 1, "child_table_fieldname": "dc_items"},
+         "is_child_table": 1, "child_table_fieldname": "dc_items",
+         "transform": "_value or batch_no or ''"},
 
         {"console_field": "stock_entry_data.consumption_items.qty", "legacy_field": "qty",
          "is_child_table": 1, "child_table_fieldname": "dc_items"},
