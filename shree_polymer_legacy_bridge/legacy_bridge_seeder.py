@@ -75,6 +75,7 @@ def seed_mixing_process_mapping():
     # Header field mappings
     header_mappings = [
         {"console_field": "reference_id", "legacy_field": "reference_id"},
+        {"console_field": "mix_barcode", "legacy_field": "bridge_mix_barcode"},
         {"console_field": "stock_entry_data.posting_date", "legacy_field": "dc_receipt_date"},
         {"console_field": "stock_entry_data.posting_time", "legacy_field": "mixing_time"},
         {"console_field": "config.source_warehouse", "legacy_field": "source_warehouse"},
@@ -155,6 +156,7 @@ def seed_compound_inspection_mapping():
         # Warehouse transformation
         {"console_field": "compound_inspection_data.source_warehouse", "legacy_field": "source_warehouse",
          "value_map": warehouse_map},
+        {"console_field": "compound_inspection_data.scan_approver", "legacy_field": "scan_approver"},
     ]
     
     # QC readings - observed values, OOR flags, AND spec ranges (min/max required by legacy CI validation)
@@ -163,17 +165,17 @@ def seed_compound_inspection_mapping():
         {"console_field": "compound_inspection_data.no_enough_hardness", "legacy_field": "no_enough_hardness"},
         {"console_field": "compound_inspection_data.min_hardness",       "legacy_field": "min_hardness"},
         {"console_field": "compound_inspection_data.max_hardness",       "legacy_field": "max_hardness"},
-
+        
         {"console_field": "compound_inspection_data.sg_observed",        "legacy_field": "sg_observed"},
         {"console_field": "compound_inspection_data.no_enough_sg",       "legacy_field": "no_enough_sg"},
         {"console_field": "compound_inspection_data.sg_min",             "legacy_field": "sg_min"},
         {"console_field": "compound_inspection_data.sg_max",             "legacy_field": "sg_max"},
-
+        
         {"console_field": "compound_inspection_data.ts2_observed",       "legacy_field": "ts2_observed"},
         {"console_field": "compound_inspection_data.no_enough_ts2",      "legacy_field": "no_enough_ts2"},
         {"console_field": "compound_inspection_data.ts2_min",            "legacy_field": "ts2_min"},
         {"console_field": "compound_inspection_data.ts2_max",            "legacy_field": "ts2_max"},
-
+        
         {"console_field": "compound_inspection_data.tc_90_observed",     "legacy_field": "tc_90_observed"},
         {"console_field": "compound_inspection_data.no_enough_tc90",     "legacy_field": "no_enough_tc90"},
         {"console_field": "compound_inspection_data.tc_90_min",          "legacy_field": "tc_90_min"},
