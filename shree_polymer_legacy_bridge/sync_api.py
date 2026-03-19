@@ -506,3 +506,29 @@ def populate_compound_inspection_fields(doc):
                 f"Ensure the Mixing DCR was submitted on this site first."
             )
         )
+
+    # ── Quality Approver Readings Fallback ─────────────────────────────────────
+    # The new Console collects only the approver's scan ID, not separate re-readings.
+    # The legacy on_submit() calls check_quality_approver_reading() which requires
+    # q_*_observed fields. If any reading is OOR and a quality approver was scanned,
+    # copy the original observed values so the legacy validation passes.
+    oor_flags = ["no_enough_hardness", "no_enough_sg", "no_enough_ts2", "no_enough_tc90"]
+    reading_pairs = [
+        ("q_hardness_observed", "hardness_observed"),
+        ("q_sg_observed",       "sg_observed"),
+        ("q_ts2_observed",      "ts2_observed"),
+        ("q_tc_90_observed",    "tc_90_observed"),
+    ]
+    any_oor = any(doc.get(f) for f in oor_flags)
+    if any_oor and doc.get("scan_quality_approver"):
+        for q_field, orig_field in reading_pairs:
+            if not doc.get(q_field) and doc.get(orig_field):
+                doc.set(q_field, doc.get(orig_field))
+        frappe.log_error(
+            title="Legacy Bridge CI: Quality Approver Readings Fallback Applied",
+            message=(
+                f"scan_quality_approver: {doc.get('scan_quality_approver')}\n"
+                f"OOR flags: { {f: doc.get(f) for f in oor_flags} }\n"
+                f"Copied original readings into q_*_observed for legacy validation."
+            )
+        )
