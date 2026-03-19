@@ -193,7 +193,7 @@ def sync_process_transaction(payload, process_type, reference_id=None):
         # Process-specific pre-insert enrichment
         # (mirrors populate_dc_receipt_fields for DCR)
         if process_type == "COMPOUND_INSPECTION":
-            populate_compound_inspection_fields(legacy_doc)
+            populate_compound_inspection_fields(legacy_doc, payload_data)
 
         bridge_log.transformed_data = json.dumps(transformed_data, indent=4, default=str)
         bridge_log.save(ignore_permissions=True)
@@ -433,19 +433,9 @@ def populate_dc_receipt_fields(doc, method):
                     if row.is_batch_item is None or str(row.is_batch_item) == "None":
                         row.is_batch_item = st_detail.get('is_batch_item')
 
-def populate_compound_inspection_fields(doc):
+def populate_compound_inspection_fields(doc, data=None):
     """
-    Pre-insert hook for Compound Inspection.
-
-    Mirrors populate_dc_receipt_fields for DCR:
-    - Looks up the draft Manufacture Stock Entry on the legacy site that was
-      created when the DCR was submitted (make_stock_entry keeps compound SE
-      as DRAFT when item_group == 'Compound').
-    - Populates doc.stock_id  = SE name  (required by CI validate())
-    - Populates doc.dc_receipt_id = DCR name (required by CI on_submit())
-
-    The lookup uses the scan_compound barcode (stored in mix_barcode on the
-    legacy Stock Entry Detail row for the finished compound item).
+    Ensures critical fields are populated on the legacy CI document.
     """
     barcode = doc.get("scan_compound")
     if not barcode:
@@ -455,6 +445,24 @@ def populate_compound_inspection_fields(doc):
         )
         return
 
+    # ── Field Population Fallback ─────────────────────────────────────────────
+    # If mappings are missing in the DB, ensure critical fields from the payload
+    # are directly assigned to the doc so that on_submit() logic succeeds.
+    if data:
+        ci_data = data.get("compound_inspection_data", {})
+        
+        # Critical for on_submit() validation logic
+        for field in [
+            "scan_quality_approver", "no_enough_hardness", "no_enough_sg", 
+            "no_enough_ts2", "no_enough_tc90", "hardness_observed", 
+            "sg_observed", "ts2_observed", "tc_90_observed",
+            "min_hardness", "max_hardness", "sg_min", "sg_max",
+            "ts2_min", "ts2_max", "tc_90_min", "tc_90_max"
+        ]:
+            if not doc.get(field) and ci_data.get(field):
+                doc.set(field, ci_data.get(field))
+
+    # ── Stock/DC Resolution ───────────────────────────────────────────────────
     # Find the draft Manufacture SE for this compound barcode
     # Robust lookup: check both mix_barcode AND batch_no (native)
     filters = {
