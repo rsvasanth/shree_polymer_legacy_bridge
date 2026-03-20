@@ -9,13 +9,19 @@ def after_install():
 
 def create_custom_fields():
     """Add reference_id to Delivery Challan Receipt."""
-    if not frappe.db.exists("Custom Field", "Delivery Challan Receipt-reference_id"):
-        create_custom_field("Delivery Challan Receipt", dict(
-            fieldname="reference_id",
-            label="Console Reference ID",
-            fieldtype="Data",
-            insert_after="naming_series"
-        ))
+    doctype = "Delivery Challan Receipt"
+    fieldname = "reference_id"
+    
+    # Check if field already exists in the doctype metadata or as a custom field
+    if not frappe.db.exists("Custom Field", f"{doctype}-{fieldname}"):
+        meta = frappe.get_meta(doctype)
+        if not meta.has_field(fieldname):
+            create_custom_field(doctype, dict(
+                fieldname=fieldname,
+                label="Console Reference ID",
+                fieldtype="Data",
+                insert_after="naming_series"
+            ))
 
 def seed_mappings():
     """Seed the initial MIXING_PROCESS mapping on fresh install.
