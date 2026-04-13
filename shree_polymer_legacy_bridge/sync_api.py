@@ -555,3 +555,38 @@ def populate_compound_inspection_fields(doc, data=None):
                 f"Copied original readings into q_*_observed for legacy validation."
             )
         )
+
+@frappe.whitelist()
+def bulk_release_clips(barcodes):
+    """
+    Clears clip occupancy in legacy site by retiring the mappings.
+    Called from Console site during Bulk Clip Release.
+    """
+    if isinstance(barcodes, str):
+        barcodes = json.loads(barcodes)
+    
+    if not barcodes:
+        return {"status": "Success", "message": "No barcodes provided"}
+
+    # Find active mappings for these clips
+    targets = frappe.db.get_all(
+        "Item Clip Mapping",
+        filters={
+            "sheeting_clip": ["in", barcodes],
+            "is_retired": 0
+        },
+        pluck="name"
+    )
+
+    count = 0
+    for name in targets:
+        frappe.db.set_value("Item Clip Mapping", name, "is_retired", 1, update_modified=True)
+        count += 1
+
+    frappe.db.commit()
+    
+    return {
+        "status": "Success",
+        "message": f"Retired {count} clip mappings in legacy site",
+        "barcodes_processed": barcodes
+    }
