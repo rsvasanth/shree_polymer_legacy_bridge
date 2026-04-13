@@ -159,7 +159,13 @@ def sync_process_transaction(payload, process_type, reference_id=None):
                         else:
                             child_row = legacy_doc.get(map_row.child_table_fieldname)[i]
                         
-                        val = row_data.get(field_name)
+                        val = None
+                        if isinstance(row_data, dict):
+                            val = row_data.get(field_name)
+                        else:
+                            # Handle primitive lists (e.g. list of strings for multi-select)
+                            val = row_data
+
                         if val is None:
                             val = map_row.default_value
                         
@@ -284,6 +290,15 @@ def find_existing_record(reference_id, payload=None, process_type=None):
                 if name:
                     return frappe._dict({"name": name, "doctype": "Compound Inspection"})
         return None  # no composite key available → allow insert
+
+    if process_type == "SHEETING_PROCESS":
+        if reference_id:
+            name = frappe.db.get_value(
+                "Material Transfer", {"stock_entry_ref": reference_id}, "name"
+            )
+            if name:
+                return frappe._dict({"name": name, "doctype": "Material Transfer"})
+        return None
 
     # Default: MIXING_PROCESS and any other process with reference_id
     if not reference_id:
