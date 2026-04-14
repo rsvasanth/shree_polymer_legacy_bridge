@@ -101,6 +101,7 @@ def sync_process_transaction(payload, process_type, reference_id=None):
         payload_data = payload.get("context", payload)
         # Inject reference_id into payload_data so mapping engine can use it (e.g. for dc_no)
         payload_data["reference_id"] = reference_id or bridge_log.reference_id
+        payload_data["target_system"] = "Legacy"
         
         # Backward compat: if stock_entry_data.consumption_items is missing,
         # auto-generate it from stock_entry_data.items (filtering out finished goods)
