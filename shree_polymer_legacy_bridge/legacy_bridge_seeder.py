@@ -2,9 +2,10 @@
 Legacy Bridge Seeder
 
 Creates the Legacy Sync Mapping DocType with transformation fields,
-and seeds mappings for MIXING_PROCESS and COMPOUND_INSPECTION.
+and seeds mappings for MIXING_PROCESS, MASTER_BATCH_MIXING, FINAL_BATCH_MIXING 
+and COMPOUND_INSPECTION.
 
-Run: bench --site [site] execute legacy_bridge_seeder
+Run: bench --site [site] execute shree_polymer_legacy_bridge.legacy_bridge_seeder.run
 """
 
 import frappe
@@ -18,7 +19,9 @@ def run():
     create_transformation_fields()
     
     # 2. Seed mappings
-    seed_mixing_process_mapping()
+    seed_mixing_process_mapping("MIXING_PROCESS")
+    seed_mixing_process_mapping("MASTER_BATCH_MIXING")
+    seed_mixing_process_mapping("FINAL_BATCH_MIXING")
     seed_compound_inspection_mapping()
     
     frappe.db.commit()
@@ -51,27 +54,22 @@ def create_transformation_fields():
             print(f"  ⚠️  {fieldname} already exists")
 
 
-def seed_mixing_process_mapping():
-    """Seed MIXING_PROCESS → Delivery Challan Receipt mapping."""
+def seed_mixing_process_mapping(process_code="MIXING_PROCESS"):
+    """Seed MIXING_PROCESS/MASTER_BATCH_MIXING/FINAL_BATCH_MIXING → Delivery Challan Receipt mapping."""
     
-    if not frappe.db.exists("Legacy Sync Mapping", "MIXING_PROCESS"):
+    if not frappe.db.exists("Legacy Sync Mapping", process_code):
         mapping = frappe.get_doc({
             "doctype": "Legacy Sync Mapping",
-            "name": "MIXING_PROCESS",
-            "console_process_code": "MIXING_PROCESS",
+            "name": process_code,
+            "console_process_code": process_code,
             "legacy_doctype": "Delivery Challan Receipt",
             "is_active": 1
         })
         is_new_mixing = True
     else:
-        mapping = frappe.get_doc("Legacy Sync Mapping", "MIXING_PROCESS")
+        mapping = frappe.get_doc("Legacy Sync Mapping", process_code)
         mapping.set("field_mappings", [])
     
-    inward_material_map = json.dumps({
-        "Master Batch Mixing": "Master Batch",
-        "Final Batch Mixing": "Compound"
-    })
-
     # Header field mappings
     header_mappings = [
         {"console_field": "reference_id", "legacy_field": "reference_id"},
@@ -80,8 +78,9 @@ def seed_mixing_process_mapping():
         {"console_field": "stock_entry_data.posting_time", "legacy_field": "mixing_time"},
         {"console_field": "config.source_warehouse", "legacy_field": "source_warehouse"},
 
-        {"console_field": "work_order_data.operation", "legacy_field": "inward_material_type", 
-         "value_map": inward_material_map, "default_value": "Compound"},
+        # inward_material_type: Use metadata.item_group directly to avoid "Master Batch Mixing" rejected value
+        {"console_field": "metadata.item_group", "legacy_field": "inward_material_type", 
+         "default_value": "Compound"},
     ]
     
     # Child table mappings
@@ -103,7 +102,7 @@ def seed_mixing_process_mapping():
          "is_child_table": 1, "child_table_fieldname": "dc_items"},
         {"console_field": "stock_entry_data.fg_item", "legacy_field": "item_to_manufacture",
          "is_child_table": 1, "child_table_fieldname": "dc_items"},
-        {"console_field": "work_order_data.operation", "legacy_field": "operation",
+        {"console_field": "config.operation", "legacy_field": "operation",
          "is_child_table": 1, "child_table_fieldname": "dc_items"},
         {"console_field": None, "legacy_field": "dc_no", "default_value": "",
          "is_child_table": 1, "child_table_fieldname": "dc_items"},
@@ -116,7 +115,7 @@ def seed_mixing_process_mapping():
         mapping.insert(ignore_permissions=True)
     else:
         mapping.save(ignore_permissions=True)
-    print("  ✅ MIXING_PROCESS mapping seeded")
+    print(f"  ✅ {process_code} mapping seeded")
 
 
 def seed_compound_inspection_mapping():
