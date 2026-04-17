@@ -99,6 +99,16 @@ def sync_process_transaction(payload, process_type, reference_id=None):
         legacy_doc.reference_id = reference_id
         
         payload_data = payload.get("context", payload)
+        
+        # ROBUSTNESS: Explicitly extract items/clips for Sheeting if they are nested 
+        # to bypass brittle generic path resolution during transformation.
+        if process_type == "SHEETING_PROCESS" and not payload_data.get("items") and isinstance(payload, dict) and payload.get("payload"):
+            if isinstance(payload_data, dict):
+                payload_data = dict(payload_data)
+                payload_data["items"] = payload.get("payload").get("items")
+                payload_data["operator"] = payload.get("payload").get("operator")
+                payload_data["sheeting_clip"] = payload.get("payload").get("sheeting_clip")
+
         # Inject reference_id into payload_data so mapping engine can use it (e.g. for dc_no)
         payload_data["reference_id"] = reference_id or bridge_log.reference_id
         payload_data["target_system"] = "Legacy"
