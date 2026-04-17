@@ -220,27 +220,28 @@ def seed_sheeting_process_mapping():
     
     # Header field mappings
     mappings = [
-        {"console_field": "payload.operator", "legacy_field": "employee"},
+        {"console_field": "operator", "legacy_field": "employee"},
         {"console_field": "stock_entry_data.posting_date", "legacy_field": "transfer_date"},
         {"console_field": None, "legacy_field": "material_transfer_type", 
          "default_value": "Transfer Compound to Sheeting Warehouse"},
         {"console_field": "config.legacy_source_warehouse", "legacy_field": "source_warehouse",
+         "value_map": json.dumps({"Compound - SPP": "U3-Store - SPP INDIA"}),
          "default_value": "U3-Store - SPP INDIA"},
         {"console_field": "config.legacy_target_warehouse", "legacy_field": "target_warehouse",
          "default_value": "Sheeting Warehouse - SPP INDIA"},
 
         # Child Table: batches
-        {"console_field": "payload.items.mix_barcode", "legacy_field": "scan_barcode",
+        {"console_field": "items.mix_barcode", "legacy_field": "scan_barcode",
          "is_child_table": 1, "child_table_fieldname": "batches"},
-        {"console_field": "payload.items.item_code", "legacy_field": "item_code",
+        {"console_field": "items.item_code", "legacy_field": "item_code",
          "is_child_table": 1, "child_table_fieldname": "batches"},
-        {"console_field": "payload.items.qty", "legacy_field": "qty",
+        {"console_field": "items.qty", "legacy_field": "qty",
          "is_child_table": 1, "child_table_fieldname": "batches"},
-        {"console_field": "payload.items.spp_batch_number", "legacy_field": "spp_batch_no",
+        {"console_field": "items.spp_batch_number", "legacy_field": "spp_batch_no",
          "is_child_table": 1, "child_table_fieldname": "batches"},
 
         # Child Table: sheeting_clip
-        {"console_field": "payload.sheeting_clip.sheeting_clip", "legacy_field": "sheeting_clip",
+        {"console_field": "sheeting_clip.sheeting_clip", "legacy_field": "sheeting_clip",
          "is_child_table": 1, "child_table_fieldname": "sheeting_clip"},
     ]
     
