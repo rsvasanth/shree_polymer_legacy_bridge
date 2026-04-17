@@ -23,6 +23,7 @@ def run():
     seed_mixing_process_mapping("MASTER_BATCH_MIXING")
     seed_mixing_process_mapping("FINAL_BATCH_MIXING")
     seed_compound_inspection_mapping()
+    seed_sheeting_process_mapping()
     
     frappe.db.commit()
     print("✅ Legacy Bridge setup complete!")
@@ -197,6 +198,60 @@ def seed_compound_inspection_mapping():
     else:
         mapping.save(ignore_permissions=True)
     print("  ✅ COMPOUND_INSPECTION mapping seeded")
+    
+
+def seed_sheeting_process_mapping():
+    """Seed SHEETING_PROCESS → Material Transfer mapping."""
+    process_code = "SHEETING_PROCESS"
+    
+    if not frappe.db.exists("Legacy Sync Mapping", process_code):
+        mapping = frappe.get_doc({
+            "doctype": "Legacy Sync Mapping",
+            "name": process_code,
+            "console_process_code": process_code,
+            "legacy_doctype": "Material Transfer",
+            "is_active": 1
+        })
+        is_new = True
+    else:
+        mapping = frappe.get_doc("Legacy Sync Mapping", process_code)
+        mapping.set("field_mappings", [])
+        is_new = False
+    
+    # Header field mappings
+    mappings = [
+        {"console_field": "payload.operator", "legacy_field": "employee"},
+        {"console_field": "stock_entry_data.posting_date", "legacy_field": "transfer_date"},
+        {"console_field": None, "legacy_field": "material_transfer_type", 
+         "default_value": "Transfer Compound to Sheeting Warehouse"},
+        {"console_field": "config.legacy_source_warehouse", "legacy_field": "source_warehouse",
+         "default_value": "U3-Store - SPP INDIA"},
+        {"console_field": "config.legacy_target_warehouse", "legacy_field": "target_warehouse",
+         "default_value": "Sheeting Warehouse - SPP INDIA"},
+
+        # Child Table: batches
+        {"console_field": "payload.items.mix_barcode", "legacy_field": "scan_barcode",
+         "is_child_table": 1, "child_table_fieldname": "batches"},
+        {"console_field": "payload.items.item_code", "legacy_field": "item_code",
+         "is_child_table": 1, "child_table_fieldname": "batches"},
+        {"console_field": "payload.items.qty", "legacy_field": "qty",
+         "is_child_table": 1, "child_table_fieldname": "batches"},
+        {"console_field": "payload.items.spp_batch_number", "legacy_field": "spp_batch_no",
+         "is_child_table": 1, "child_table_fieldname": "batches"},
+
+        # Child Table: sheeting_clip
+        {"console_field": "payload.sheeting_clip.sheeting_clip", "legacy_field": "sheeting_clip",
+         "is_child_table": 1, "child_table_fieldname": "sheeting_clip"},
+    ]
+    
+    for m in mappings:
+        mapping.append("field_mappings", m)
+    
+    if is_new:
+        mapping.insert(ignore_permissions=True)
+    else:
+        mapping.save(ignore_permissions=True)
+    print("  ✅ SHEETING_PROCESS mapping seeded")
 
 
 if __name__ == "__main__":
