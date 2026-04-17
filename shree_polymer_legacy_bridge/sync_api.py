@@ -133,6 +133,27 @@ def sync_process_transaction(payload, process_type, reference_id=None):
                 for it in payload_data["items"]:
                     if not it.get("mix_barcode") and it.get("spp_batch_number"):
                         it["mix_barcode"] = it["spp_batch_number"]
+
+        # CUT_BIT_TRANSFER FIX: Extract items from orchestration payload
+        if process_type == "CUT_BIT_TRANSFER" and not payload_data.get("items"):
+            source = None
+            seq = payload.get("sequence", [])
+            if seq:
+                kwargs = seq[0].get("params", {}).get("kwargs", {})
+                if kwargs.get("payload", {}).get("items"):
+                    source = kwargs["payload"]
+            
+            if not source and payload.get("items"):
+                source = payload
+            
+            if source and source.get("items"):
+                payload_data = dict(payload_data)
+                payload_data["items"] = source["items"]
+                # Map scan_barcode to each item (required by bridge mapping)
+                for it in payload_data["items"]:
+                    if not it.get("scan_barcode") and it.get("clip_name"):
+                        it["scan_barcode"] = it["clip_name"]
+                        it["sheeting_clip"] = it["clip_name"]
         
         # Inject reference_id into payload_data so mapping engine can use it (e.g. for dc_no)
         payload_data["reference_id"] = reference_id or bridge_log.reference_id
