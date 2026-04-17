@@ -99,29 +99,40 @@ def sync_process_transaction(payload, process_type, reference_id=None):
         legacy_doc.reference_id = reference_id
         
         payload_data = payload.get("context", payload)
-             # ROBUSTNESS: Explicitly extract items/clips for Sheeting if they are nested 
-        # to bypass brittle generic path resolution during transformation.
+        
+        # SHEETING FIX: Extract items from the ACTUAL location in the payload.
+        # The Console sends the full template output. Items live at:
+        # sequence[0].params.kwargs.payload.items
         if process_type == "SHEETING_PROCESS" and not payload_data.get("items"):
-            # Check if payload itself contains the items
-            source = payload if isinstance(payload, dict) else {}
-            # Check nested keys commonly used by different Console versions
-            nested_payload = source.get("payload") or source.get("context", {}).get("legacy_payload")
+            source = None
             
-            if not source.get("items") and nested_payload:
-                source = nested_payload
+            # Path 1: Items in sequence kwargs (standard Console template path)
+            seq = payload.get("sequence", [])
+            if seq:
+                kwargs = seq[0].get("params", {}).get("kwargs", {})
+                if kwargs.get("payload", {}).get("items"):
+                    source = kwargs["payload"]
             
-            if source.get("items"):
-                # Force-inject the data into payload_data
-                if not isinstance(payload_data, dict): payload_data = {}
+            # Path 2: Items directly in payload (direct RPC call)
+            if not source and payload.get("items"):
+                source = payload
+            
+            # Path 3: Items in legacy_payload (fallback)
+            if not source:
+                lp = payload.get("context", {}).get("legacy_payload", {})
+                if lp.get("items"):
+                    source = lp
+            
+            if source and source.get("items"):
                 payload_data = dict(payload_data)
-                payload_data["items"] = source.get("items")
+                payload_data["items"] = source["items"]
                 payload_data["operator"] = source.get("operator")
                 payload_data["sheeting_clip"] = source.get("sheeting_clip")
                 
-                # Ensure child items have the necessary attributes for mapping
+                # Ensure child items have mix_barcode for mapping
                 for it in payload_data["items"]:
                     if not it.get("mix_barcode") and it.get("spp_batch_number"):
-                        it["mix_barcode"] = it.get("spp_batch_number")
+                        it["mix_barcode"] = it["spp_batch_number"]
         
         # Inject reference_id into payload_data so mapping engine can use it (e.g. for dc_no)
         payload_data["reference_id"] = reference_id or bridge_log.reference_id
