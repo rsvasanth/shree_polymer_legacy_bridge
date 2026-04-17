@@ -99,23 +99,30 @@ def sync_process_transaction(payload, process_type, reference_id=None):
         legacy_doc.reference_id = reference_id
         
         payload_data = payload.get("context", payload)
-        
-        # ROBUSTNESS: Explicitly extract items/clips for Sheeting if they are nested 
+             # ROBUSTNESS: Explicitly extract items/clips for Sheeting if they are nested 
         # to bypass brittle generic path resolution during transformation.
         if process_type == "SHEETING_PROCESS" and not payload_data.get("items"):
-            # Check if payload itself contains the items (standard for v9 seeder)
+            # Check if payload itself contains the items
             source = payload if isinstance(payload, dict) else {}
-            # Sometimes it might still be in a sub-key named 'payload' due to RPC kwargs
-            if not source.get("items") and source.get("payload"):
-                source = source.get("payload")
+            # Check nested keys commonly used by different Console versions
+            nested_payload = source.get("payload") or source.get("context", {}).get("legacy_payload")
+            
+            if not source.get("items") and nested_payload:
+                source = nested_payload
             
             if source.get("items"):
-                if isinstance(payload_data, dict):
-                    payload_data = dict(payload_data)
-                    payload_data["items"] = source.get("items")
-                    payload_data["operator"] = source.get("operator")
-                    payload_data["sheeting_clip"] = source.get("sheeting_clip")
-
+                # Force-inject the data into payload_data
+                if not isinstance(payload_data, dict): payload_data = {}
+                payload_data = dict(payload_data)
+                payload_data["items"] = source.get("items")
+                payload_data["operator"] = source.get("operator")
+                payload_data["sheeting_clip"] = source.get("sheeting_clip")
+                
+                # Ensure child items have the necessary attributes for mapping
+                for it in payload_data["items"]:
+                    if not it.get("mix_barcode") and it.get("spp_batch_number"):
+                        it["mix_barcode"] = it.get("spp_batch_number")
+        
         # Inject reference_id into payload_data so mapping engine can use it (e.g. for dc_no)
         payload_data["reference_id"] = reference_id or bridge_log.reference_id
         payload_data["target_system"] = "Legacy"
