@@ -100,22 +100,21 @@ def sync_process_transaction(payload, process_type, reference_id=None):
         
         payload_data = payload.get("context", payload)
         
-        # SHEETING FIX: Extract items from the ACTUAL location in the payload.
-        # The Console sends the full template output. Items live at:
-        # sequence[0].params.kwargs.payload.items
-        if process_type == "SHEETING_PROCESS" and not payload_data.get("items"):
+        # SHEETING FIX: Extract items and clips from the payload/orchestration structure.
+        if process_type == "SHEETING_PROCESS":
             source = None
             
-            # Path 1: Items in sequence kwargs (standard Console template path)
-            seq = payload.get("sequence", [])
-            if seq:
-                kwargs = seq[0].get("params", {}).get("kwargs", {})
-                if kwargs.get("payload", {}).get("items"):
-                    source = kwargs["payload"]
-            
-            # Path 2: Items directly in payload (direct RPC call)
-            if not source and payload.get("items"):
+            # Path 1: Items directly in payload (direct RPC call)
+            if payload.get("items"):
                 source = payload
+            
+            # Path 2: Items in sequence kwargs (standard Console template path)
+            if not source:
+                seq = payload.get("sequence", [])
+                if seq:
+                    kwargs = seq[0].get("params", {}).get("kwargs", {})
+                    if kwargs.get("payload", {}).get("items"):
+                        source = kwargs["payload"]
             
             # Path 3: Items in legacy_payload (fallback)
             if not source:
@@ -123,11 +122,12 @@ def sync_process_transaction(payload, process_type, reference_id=None):
                 if lp.get("items"):
                     source = lp
             
-            if source and source.get("items"):
+            if source:
                 payload_data = dict(payload_data)
-                payload_data["items"] = source["items"]
+                payload_data["items"] = source.get("items", [])
                 payload_data["operator"] = source.get("operator")
-                payload_data["sheeting_clip"] = source.get("sheeting_clip")
+                # Ensure sheeting_clip list is present for mapping engine
+                payload_data["sheeting_clip"] = source.get("sheeting_clip", [])
                 
                 # Ensure child items have mix_barcode for mapping
                 for it in payload_data["items"]:
@@ -135,16 +135,16 @@ def sync_process_transaction(payload, process_type, reference_id=None):
                         it["mix_barcode"] = it["spp_batch_number"]
 
         # CUT_BIT_TRANSFER FIX: Extract items from orchestration payload
-        if process_type == "CUT_BIT_TRANSFER" and not payload_data.get("items"):
+        if process_type == "CUT_BIT_TRANSFER":
             source = None
-            seq = payload.get("sequence", [])
-            if seq:
-                kwargs = seq[0].get("params", {}).get("kwargs", {})
-                if kwargs.get("payload", {}).get("items"):
-                    source = kwargs["payload"]
-            
-            if not source and payload.get("items"):
+            if payload.get("items"):
                 source = payload
+            else:
+                seq = payload.get("sequence", [])
+                if seq:
+                    kwargs = seq[0].get("params", {}).get("kwargs", {})
+                    if kwargs.get("payload", {}).get("items"):
+                        source = kwargs["payload"]
             
             if source and source.get("items"):
                 payload_data = dict(payload_data)
@@ -195,11 +195,16 @@ def sync_process_transaction(payload, process_type, reference_id=None):
                 field_name = None
                 if map_row.console_field:
                     child_path_parts = map_row.console_field.split('.')
-                    parent_path = ".".join(child_path_parts[:-1])
-                    field_name = child_path_parts[-1]
-                    rows = get_nested_value(payload_data, parent_path)
+                    if len(child_path_parts) > 1:
+                        parent_path = ".".join(child_path_parts[:-1])
+                        field_name = child_path_parts[-1]
+                        rows = get_nested_value(payload_data, parent_path)
+                    else:
+                        # Console field IS the list (e.g. mapping "items" directly)
+                        rows = get_nested_value(payload_data, map_row.console_field)
+                        field_name = None # Row is the value itself
                 
-                if isinstance(rows, list) and field_name:
+                if isinstance(rows, list):
                     # Standard list-based replication
                     if map_row.child_table_fieldname not in transformed_data:
                         transformed_data[map_row.child_table_fieldname] = []
@@ -217,10 +222,15 @@ def sync_process_transaction(payload, process_type, reference_id=None):
                             child_row = legacy_doc.get(map_row.child_table_fieldname)[i]
                         
                         val = None
-                        if isinstance(row_data, dict):
-                            val = row_data.get(field_name)
+                        if field_name:
+                            if isinstance(row_data, dict):
+                                val = row_data.get(field_name)
+                            else:
+                                # Row is the value, but mapping has a field_name?
+                                # This usually means the row data is unexpected
+                                val = row_data
                         else:
-                            # Handle primitive lists (e.g. list of strings for multi-select)
+                            # Scalar row data (e.g. mapping from list of strings)
                             val = row_data
 
                         if val is None:
