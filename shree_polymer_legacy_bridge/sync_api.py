@@ -670,6 +670,38 @@ def populate_sheeting_fields(doc, data=None):
 def populate_cutbit_fields(doc, data=None):
     """
     Ensures critical fields are populated for Cut Bit Transfer.
+
+    When triggered via the bridge, the scan-time validate_clip_barcode step
+    is skipped, so batch_no on each child row is absent. We resolve it here
+    by querying Stock Entry Detail using scan_barcode (the clip/bin barcode),
+    mirroring what validate_clip_barcode does in the legacy UI flow.
     """
     if not doc.material_transfer_type:
         doc.material_transfer_type = "Material Transfer"
+
+    try:
+        spp_settings = frappe.get_single("SPP Settings")
+        sheeting_wh = spp_settings.default_sheeting_warehouse
+        if not sheeting_wh:
+            return
+
+        for row in doc.items:
+            if row.batch_no or not row.scan_barcode:
+                continue
+
+            stock = frappe.db.sql("""
+                SELECT SD.batch_no
+                FROM `tabStock Entry Detail` SD
+                INNER JOIN `tabStock Entry` S ON SD.parent = S.name
+                WHERE (SD.mix_barcode = %(barcode)s OR SD.barcode_text = %(barcode)s)
+                  AND SD.t_warehouse = %(warehouse)s
+                  AND S.docstatus = 1
+                ORDER BY S.creation DESC
+                LIMIT 1
+            """, {"barcode": row.scan_barcode, "warehouse": sheeting_wh}, as_dict=True)
+
+            if stock:
+                row.batch_no = stock[0].batch_no
+    except Exception:
+        frappe.log_error(title="populate_cutbit_fields: batch_no resolution failed",
+                         message=frappe.get_traceback())
