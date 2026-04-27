@@ -100,60 +100,35 @@ def sync_process_transaction(payload, process_type, reference_id=None):
         
         payload_data = payload.get("context", payload)
         
-        # SHEETING FIX: Extract items and clips from the payload/orchestration structure.
-        if process_type == "SHEETING_PROCESS":
+        # EXTRACT ITEMS: Flatten payload for mapping engine
+        if process_type in ("SHEETING_PROCESS", "CUT_BIT_TRANSFER"):
             source = None
-            
-            # Path 1: Items directly in payload (direct RPC call)
             if payload.get("items"):
                 source = payload
-            
-            # Path 2: Items in sequence kwargs (standard Console template path)
-            if not source:
-                seq = payload.get("sequence", [])
-                if seq:
-                    kwargs = seq[0].get("params", {}).get("kwargs", {})
-                    if kwargs.get("payload", {}).get("items"):
-                        source = kwargs["payload"]
-            
-            # Path 3: Items in legacy_payload (fallback)
-            if not source:
-                lp = payload.get("context", {}).get("legacy_payload", {})
-                if lp.get("items"):
-                    source = lp
-            
-            if source:
+            elif payload.get("sequence") and payload["sequence"][0].get("params", {}).get("kwargs", {}).get("payload", {}).get("items"):
+                source = payload["sequence"][0]["params"]["kwargs"]["payload"]
+            elif payload.get("context", {}).get("legacy_payload", {}).get("items"):
+                source = payload["context"]["legacy_payload"]
+                
+            if source and source.get("items"):
                 payload_data = dict(payload_data)
                 payload_data["items"] = source.get("items", [])
                 payload_data["operator"] = source.get("operator")
-                # Ensure sheeting_clip list is present for mapping engine
-                payload_data["sheeting_clip"] = source.get("sheeting_clip", [])
                 
-                # Ensure child items have mix_barcode for mapping
-                for it in payload_data["items"]:
-                    if not it.get("mix_barcode") and it.get("spp_batch_number"):
-                        it["mix_barcode"] = it["spp_batch_number"]
-
-        # CUT_BIT_TRANSFER FIX: Extract items from orchestration payload
-        if process_type == "CUT_BIT_TRANSFER":
-            source = None
-            if payload.get("items"):
-                source = payload
-            else:
-                seq = payload.get("sequence", [])
-                if seq:
-                    kwargs = seq[0].get("params", {}).get("kwargs", {})
-                    if kwargs.get("payload", {}).get("items"):
-                        source = kwargs["payload"]
-            
-            if source and source.get("items"):
-                payload_data = dict(payload_data)
-                payload_data["items"] = source["items"]
-                # Map scan_barcode to each item (required by bridge mapping)
-                for it in payload_data["items"]:
-                    if not it.get("scan_barcode") and it.get("clip_name"):
-                        it["scan_barcode"] = it["clip_name"]
-                        it["sheeting_clip"] = it["clip_name"]
+                if process_type == "SHEETING_PROCESS":
+                    payload_data["sheeting_clip"] = source.get("sheeting_clip", [])
+                    # Legacy barcode format: [ItemCode]_[OriginalBatch]
+                    for it in payload_data["items"]:
+                        if not it.get("mix_barcode") and it.get("spp_batch_number"):
+                            batch_no = it.get("spp_batch_number")
+                            original_batch = batch_no.rsplit("-", 1)[0] if "-" in batch_no else batch_no
+                            it["mix_barcode"] = f"{it.get('item_code', '')}_{original_batch}"
+                
+                elif process_type == "CUT_BIT_TRANSFER":
+                    for it in payload_data["items"]:
+                        if not it.get("scan_barcode") and it.get("clip_name"):
+                            it["scan_barcode"] = it["clip_name"]
+                            it["sheeting_clip"] = it["clip_name"]
         
         # Inject reference_id into payload_data so mapping engine can use it (e.g. for dc_no)
         payload_data["reference_id"] = reference_id or bridge_log.reference_id
@@ -267,6 +242,10 @@ def sync_process_transaction(payload, process_type, reference_id=None):
         # (mirrors populate_dc_receipt_fields for DCR)
         if process_type == "COMPOUND_INSPECTION":
             populate_compound_inspection_fields(legacy_doc, payload_data)
+        elif process_type == "SHEETING_PROCESS":
+            populate_sheeting_fields(legacy_doc, payload_data)
+        elif process_type == "CUT_BIT_TRANSFER":
+            populate_cutbit_fields(legacy_doc, payload_data)
 
         bridge_log.transformed_data = json.dumps(transformed_data, indent=4, default=str)
         bridge_log.save(ignore_permissions=True)
@@ -657,3 +636,40 @@ def bulk_release_clips(barcodes):
         "message": f"Retired {count} clip mappings in legacy site",
         "barcodes_processed": barcodes
     }
+
+def populate_sheeting_fields(doc, data=None):
+    """
+    Ensures critical fields are populated on the legacy Material Transfer for Sheeting.
+    """
+    if not doc.material_transfer_type:
+        doc.material_transfer_type = "Transfer Compound to Sheeting Warehouse"
+    
+    if not doc.source_warehouse:
+        doc.source_warehouse = "U3-Store - SPP INDIA"
+        
+    if not doc.target_warehouse:
+        doc.target_warehouse = "Sheeting Warehouse - SPP INDIA"
+        
+    # Legacy requires cutbit_qty to be set on the parent
+    # It also requires is_cut_bit_item flag on the batches
+    # If the payload came from Ops, it might not have is_cut_bit_item explicitly.
+    if hasattr(doc, "batches"):
+        cutbit_total = 0
+        for row in doc.batches:
+            if row.batch_no and "Cutbit_" in row.batch_no:
+                row.is_cut_bit_item = 1
+                cutbit_total += (row.qty or 0)
+            elif getattr(row, "is_cut_bit_item", 0) == 1:
+                cutbit_total += (row.qty or 0)
+            else:
+                row.is_cut_bit_item = 0
+                
+        if cutbit_total > 0 and not doc.get("cutbit_qty"):
+            doc.cutbit_qty = cutbit_total
+
+def populate_cutbit_fields(doc, data=None):
+    """
+    Ensures critical fields are populated for Cut Bit Transfer.
+    """
+    if not doc.material_transfer_type:
+        doc.material_transfer_type = "Material Transfer"

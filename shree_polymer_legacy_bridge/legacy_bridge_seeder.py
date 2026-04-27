@@ -24,6 +24,7 @@ def run():
     seed_mixing_process_mapping("FINAL_BATCH_MIXING")
     seed_compound_inspection_mapping()
     seed_sheeting_process_mapping()
+    seed_cut_bit_transfer_mapping()
     
     frappe.db.commit()
     print("✅ Legacy Bridge setup complete!")
@@ -253,6 +254,54 @@ def seed_sheeting_process_mapping():
     else:
         mapping.save(ignore_permissions=True)
     print("  ✅ SHEETING_PROCESS mapping seeded")
+
+
+def seed_cut_bit_transfer_mapping():
+    """Seed CUT_BIT_TRANSFER → Cut Bit Transfer mapping."""
+    process_code = "CUT_BIT_TRANSFER"
+    
+    if not frappe.db.exists("Legacy Sync Mapping", process_code):
+        mapping = frappe.get_doc({
+            "doctype": "Legacy Sync Mapping",
+            "name": process_code,
+            "console_process_code": process_code,
+            "legacy_doctype": "Cut Bit Transfer",
+            "is_active": 1
+        })
+        is_new = True
+    else:
+        mapping = frappe.get_doc("Legacy Sync Mapping", process_code)
+        mapping.set("field_mappings", [])
+        is_new = False
+    
+    # Header mappings
+    mappings = [
+        {"console_field": "reference_id", "legacy_field": "stock_entry_reference"},
+        {"console_field": "operator", "legacy_field": "employee"},
+        {"console_field": "cut_bit_item", "legacy_field": "cut_bit_item"},
+        {"console_field": None, "legacy_field": "transfer_from", "default_value": "Blanking"},
+        
+        # Child Table: items
+        {"console_field": "items.item_code", "legacy_field": "item_code",
+         "is_child_table": 1, "child_table_fieldname": "items"},
+        {"console_field": "items.qty", "legacy_field": "qty",
+         "is_child_table": 1, "child_table_fieldname": "items"},
+        {"console_field": "items.batch_no", "legacy_field": "batch_no",
+         "is_child_table": 1, "child_table_fieldname": "items"},
+        {"console_field": "items.spp_batch_number", "legacy_field": "spp_batch_no",
+         "is_child_table": 1, "child_table_fieldname": "items"},
+        {"console_field": "items.clip_name", "legacy_field": "scan_barcode",
+         "is_child_table": 1, "child_table_fieldname": "items"},
+    ]
+    
+    for m in mappings:
+        mapping.append("field_mappings", m)
+    
+    if is_new:
+        mapping.insert(ignore_permissions=True)
+    else:
+        mapping.save(ignore_permissions=True)
+    print("  ✅ CUT_BIT_TRANSFER mapping seeded")
 
 
 if __name__ == "__main__":
