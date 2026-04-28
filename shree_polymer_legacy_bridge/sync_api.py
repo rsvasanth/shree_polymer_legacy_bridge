@@ -246,6 +246,8 @@ def sync_process_transaction(payload, process_type, reference_id=None):
             populate_sheeting_fields(legacy_doc, payload_data)
         elif process_type == "CUT_BIT_TRANSFER":
             populate_cutbit_fields(legacy_doc, payload_data)
+        elif process_type == "COMPOUND_DEVIATION":
+            populate_compound_deviation_fields(legacy_doc, payload_data)
 
         bridge_log.transformed_data = json.dumps(transformed_data, indent=4, default=str)
         bridge_log.save(ignore_permissions=True)
@@ -705,3 +707,87 @@ def populate_cutbit_fields(doc, data=None):
     except Exception:
         frappe.log_error(title="populate_cutbit_fields: batch_no resolution failed",
                          message=frappe.get_traceback())
+
+def populate_compound_deviation_fields(doc, data=None):
+    """
+    Called when a Compound Deviation is synced. It maps the Deviation payload
+    to a fully populated Compound Inspection document on the legacy side.
+    """
+    if not data:
+        return
+        
+    dev_data = data.get("compound_deviation_data", {})
+    qi_data = data.get("quality_inspection_data", {})
+    
+    doc.posting_date = dev_data.get("posting_date")
+    doc.posting_time = dev_data.get("inspection_time")
+    doc.scan_compound = dev_data.get("scan_compound")
+    doc.mix_barcode = dev_data.get("compound_ref")
+    doc.spp_batch_no = dev_data.get("batch_no")
+    doc.stock_id = dev_data.get("stock_id")
+    doc.item_code = dev_data.get("item_code")
+    doc.compound_ref = dev_data.get("compound_ref")
+    doc.batch_no = dev_data.get("batch_no")
+    doc.dc_receipt_id = dev_data.get("dc_receipt_id")
+    doc.batch_qty = dev_data.get("qty")
+    doc.transfer_qty = dev_data.get("qty")
+    
+    doc.status = dev_data.get("status")
+    doc.remarks = dev_data.get("deviation_reason")
+    
+    doc.operator_id = dev_data.get("operator_id")
+    doc.operator_name = dev_data.get("operator_name")
+    
+    # Approver fields
+    doc.quality_approver_id = dev_data.get("approver_id")
+    doc.quality_approver_name = dev_data.get("approver_name")
+    doc.scan_quality_approver = dev_data.get("approver_id")
+    
+    # Map readings
+    readings = qi_data.get("readings", [])
+    for r in readings:
+        spec = str(r.get("specification", "")).lower()
+        val = r.get("reading_1")
+        min_v = r.get("min_value")
+        max_v = r.get("max_value")
+        r_status = r.get("status")
+        oor = 1 if r_status == "Rejected" else 0
+        
+        if "hardness" in spec:
+            doc.hardness_observed = val
+            doc.min_hardness = min_v
+            doc.max_hardness = max_v
+            doc.no_enough_hardness = oor
+            doc.q_hardness_observed = val
+        elif "specific gravity" in spec or "sg" in spec:
+            doc.sg_observed = val
+            doc.sg_min = min_v
+            doc.sg_max = max_v
+            doc.no_enough_sg = oor
+            doc.q_sg_observed = val
+        elif "ts2" in spec:
+            doc.ts2_observed = val
+            doc.ts2_min = min_v
+            doc.ts2_max = max_v
+            doc.no_enough_ts2 = oor
+            doc.q_ts2_observed = val
+        elif "tc" in spec and "90" in spec:
+            doc.tc_90_observed = val
+            doc.tc_90_min = min_v
+            doc.tc_90_max = max_v
+            doc.no_enough_tc90 = oor
+            doc.q_tc_90_observed = val
+
+    # Resolve stock_id/dc_receipt_id if missing (same logic as populate_compound_inspection_fields)
+    barcode = doc.scan_compound
+    if barcode:
+        filters = {"is_finished_item": 1, "docstatus": 0}
+        row = frappe.db.get_value("Stock Entry Detail", dict(filters, mix_barcode=barcode), ["parent", "source_ref_document", "source_ref_id"], as_dict=True, order_by="creation desc")
+        if not row:
+            row = frappe.db.get_value("Stock Entry Detail", dict(filters, batch_no=barcode), ["parent", "source_ref_document", "source_ref_id"], as_dict=True, order_by="creation desc")
+            
+        if row:
+            if not doc.stock_id:
+                doc.stock_id = row.parent
+            if not doc.dc_receipt_id and row.source_ref_id:
+                doc.dc_receipt_id = row.source_ref_id
