@@ -673,40 +673,112 @@ def populate_cutbit_fields(doc, data=None):
     """
     Ensures critical fields are populated for Cut Bit Transfer.
 
-    When triggered via the bridge, the scan-time validate_clip_barcode step
-    is skipped, so batch_no on each child row is absent. We resolve it here
-    by querying Stock Entry Detail using scan_barcode (the clip/bin barcode),
-    mirroring what validate_clip_barcode does in the legacy UI flow.
+    Bridge flow: the scan-time validate_clip_barcode step is skipped, so we
+    resolve batch_no and transfer_from here using the payload asset_type and
+    the active Item Clip/Bin Mapping on this Legacy site.
+
+    Resolution strategy (in priority order):
+    1.  Read asset_type from payload items to determine transfer_from
+        ("Clip" → "Warming", "Bin" → "Blanking") and the correct source WH.
+    2.  For each child row, if batch_no is missing OR is an Ops SABB batch
+        (not found in Legacy Item Batch Stock Balance), resolve it via:
+        a. Active Item Clip Mapping (sheeting_clip = scan_barcode) — Warming
+        b. Active Item Bin Mapping  (blanking__bin = scan_barcode) — Blanking
+    3.  Set ct_source_warehouse on each child row so create_stock_entry has
+        an explicit per-row source rather than falling back to the header WH.
     """
     if not doc.material_transfer_type:
         doc.material_transfer_type = "Material Transfer"
 
     try:
         spp_settings = frappe.get_single("SPP Settings")
-        sheeting_wh = spp_settings.default_sheeting_warehouse
-        if not sheeting_wh:
-            return
+        sheeting_wh = spp_settings.default_sheeting_warehouse or "Sheeting Warehouse - SPP INDIA"
+        blanking_wh = getattr(spp_settings, "default_blanking_warehouse", None) or "Blanking Warehouse - SPP INDIA"
 
+        # 1. Determine transfer_from from payload asset_type
+        payload_items = (data or {}).get("items", [])
+        first_asset_type = (payload_items[0].get("asset_type") if payload_items else None) or "Clip"
+        is_warming = (first_asset_type == "Clip")
+
+        if not doc.transfer_from:
+            doc.transfer_from = "Warming" if is_warming else "Blanking"
+        source_wh = sheeting_wh if is_warming else blanking_wh
+
+        # 2. Resolve batch_no per child row
         for row in doc.items:
-            if row.batch_no or not row.scan_barcode:
-                continue
+            # Determine if the current batch_no is a valid Legacy batch
+            legacy_batch_valid = False
+            if row.batch_no:
+                legacy_batch_valid = bool(
+                    frappe.db.get_value(
+                        "Item Batch Stock Balance",
+                        {"item_code": row.item_code, "batch_no": row.batch_no, "warehouse": source_wh},
+                        "batch_no"
+                    )
+                )
 
-            stock = frappe.db.sql("""
-                SELECT SD.batch_no
-                FROM `tabStock Entry Detail` SD
-                INNER JOIN `tabStock Entry` S ON SD.parent = S.name
-                WHERE (SD.mix_barcode = %(barcode)s OR SD.barcode_text = %(barcode)s)
-                  AND SD.t_warehouse = %(warehouse)s
-                  AND S.docstatus = 1
-                ORDER BY S.creation DESC
-                LIMIT 1
-            """, {"barcode": row.scan_barcode, "warehouse": sheeting_wh}, as_dict=True)
+            if not legacy_batch_valid:
+                # Try resolving from active clip/bin mapping using scan_barcode
+                resolved_batch = None
+                if row.scan_barcode:
+                    if is_warming:
+                        # Warming: look up Item Clip Mapping → get Legacy batch from IBSB
+                        clip_mapping = frappe.db.get_value(
+                            "Item Clip Mapping",
+                            {"sheeting_clip": row.scan_barcode, "is_retired": 0},
+                            ["compound", "spp_batch_number"],
+                            as_dict=True
+                        )
+                        if clip_mapping:
+                            ibsb = frappe.db.get_value(
+                                "Item Batch Stock Balance",
+                                {
+                                    "item_code": clip_mapping.compound,
+                                    "warehouse": source_wh,
+                                    "qty": [">", 0]
+                                },
+                                "batch_no",
+                                order_by="creation desc"
+                            )
+                            resolved_batch = ibsb
+                    else:
+                        # Blanking: look up Item Bin Mapping → get Legacy batch from IBSB
+                        bin_mapping = frappe.db.get_value(
+                            "Item Bin Mapping",
+                            {"blanking__bin": row.scan_barcode, "is_retired": 0},
+                            ["compound", "spp_batch_number"],
+                            as_dict=True
+                        )
+                        if bin_mapping:
+                            ibsb = frappe.db.get_value(
+                                "Item Batch Stock Balance",
+                                {
+                                    "item_code": bin_mapping.compound,
+                                    "warehouse": source_wh,
+                                    "qty": [">", 0]
+                                },
+                                "batch_no",
+                                order_by="creation desc"
+                            )
+                            resolved_batch = ibsb
 
-            if stock:
-                row.batch_no = stock[0].batch_no
+                if resolved_batch:
+                    row.batch_no = resolved_batch
+                else:
+                    frappe.log_error(
+                        title="populate_cutbit_fields: batch_no not resolved",
+                        message=f"scan_barcode={row.scan_barcode}, asset_type={first_asset_type}, source_wh={source_wh}"
+                    )
+
+            # 3. Set per-row source warehouse so create_stock_entry uses it directly
+            if not getattr(row, "ct_source_warehouse", None):
+                row.ct_source_warehouse = source_wh
+
     except Exception:
-        frappe.log_error(title="populate_cutbit_fields: batch_no resolution failed",
-                         message=frappe.get_traceback())
+        frappe.log_error(
+            title="populate_cutbit_fields: enrichment failed",
+            message=frappe.get_traceback()
+        )
 
 def populate_compound_deviation_fields(doc, data=None):
     """
