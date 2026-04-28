@@ -14,18 +14,19 @@ import json
 
 def run():
     print("🔧 Setting up Legacy Bridge...")
-    
+
     # 1. Create transformation custom fields on Legacy Sync Mapping Field
     create_transformation_fields()
-    
+
     # 2. Seed mappings
     seed_mixing_process_mapping("MIXING_PROCESS")
     seed_mixing_process_mapping("MASTER_BATCH_MIXING")
     seed_mixing_process_mapping("FINAL_BATCH_MIXING")
     seed_compound_inspection_mapping()
+    seed_compound_deviation_mapping()
     seed_sheeting_process_mapping()
     seed_cut_bit_transfer_mapping()
-    
+
     frappe.db.commit()
     print("✅ Legacy Bridge setup complete!")
 
@@ -200,6 +201,41 @@ def seed_compound_inspection_mapping():
         mapping.save(ignore_permissions=True)
     print("  ✅ COMPOUND_INSPECTION mapping seeded")
     
+
+def seed_compound_deviation_mapping():
+    """Seed COMPOUND_DEVIATION → Compound Inspection mapping on the Bridge site.
+
+    Field population is entirely handled by populate_compound_deviation_fields()
+    which is called after the mapping engine runs.  The mapping record only needs
+    to declare the correct legacy_doctype so the bridge creates the right doc type.
+
+    Mapping rules (enforced in populate function, NOT via field_mappings):
+      • scan_compound  ← payload.compound_deviation_data.mix_barcode
+      • batch_no       ← resolved via Stock Entry Detail (spp_batch_number → mix_barcode fallback)
+      • stock_id       ← SE parent name
+      • source_warehouse ← U3-Store - SPP INDIA (via WAREHOUSE_MAP)
+      • scan_quality_approver / quality_approver_name ← approver_id / approver_name
+      • All QC readings  ← quality_inspection_data.readings[]
+    """
+    process_code = "COMPOUND_DEVIATION"
+
+    if not frappe.db.exists("Legacy Sync Mapping", process_code):
+        mapping = frappe.new_doc("Legacy Sync Mapping")
+        mapping.name = process_code
+        mapping.console_process_code = process_code
+        mapping.legacy_doctype = "Compound Inspection"
+        mapping.is_active = 1
+        mapping.insert(ignore_permissions=True)
+        print(f"  🆕 {process_code} mapping created")
+    else:
+        mapping = frappe.get_doc("Legacy Sync Mapping", process_code)
+        mapping.legacy_doctype = "Compound Inspection"
+        mapping.is_active = 1
+        # field_mappings intentionally empty — populate function handles everything
+        mapping.set("field_mappings", [])
+        mapping.save(ignore_permissions=True)
+        print(f"  ✅ {process_code} mapping updated")
+
 
 def seed_sheeting_process_mapping():
     """Seed SHEETING_PROCESS → Material Transfer mapping."""
