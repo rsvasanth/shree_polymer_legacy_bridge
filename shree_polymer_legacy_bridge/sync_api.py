@@ -691,6 +691,30 @@ def populate_cutbit_fields(doc, data=None):
     # that field belongs to Material Transfer. Do not set it here.
 
     try:
+        # ── Console-flow header corrections ──────────────────────────────────
+        # The Console parallel architecture sends reference_id = "CBT-<timestamp>"
+        # which is not a real Stock Entry.  Clear it so Frappe's Link validator
+        # doesn't reject the insert; the Legacy CBT on_submit() sets the real
+        # stock_entry_reference after creating the SE.
+        doc.flags.ignore_links = True
+        if doc.get("stock_entry_reference"):
+            se_ref = doc.stock_entry_reference
+            if se_ref and not frappe.db.exists("Stock Entry", se_ref):
+                doc.stock_entry_reference = None
+
+        # employee: the Console flow uses run_as/operator_id — fall back gracefully
+        if not doc.get("employee"):
+            doc.employee = (
+                (data or {}).get("operator")
+                or (data or {}).get("run_as")
+                or (data or {}).get("operator_id")
+                or frappe.session.user
+            )
+
+        # cut_bit_item: derive from first item if not set by mapping engine
+        if not doc.get("cut_bit_item") and (data or {}).get("items"):
+            doc.cut_bit_item = (data or {})["items"][0].get("item_code")
+
         spp_settings = frappe.get_single("SPP Settings")
         sheeting_wh = spp_settings.default_sheeting_warehouse or "Sheeting Warehouse - SPP INDIA"
         blanking_wh = getattr(spp_settings, "default_blanking_warehouse", None) or "Blanking Warehouse - SPP INDIA"
