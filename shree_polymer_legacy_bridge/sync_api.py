@@ -843,9 +843,12 @@ def populate_compound_deviation_fields(doc, data=None):
     mix_barcode = dev_data.get("mix_barcode") or dev_data.get("compound_ref") or ""
     spp_batch = dev_data.get("spp_batch_no") or ""
 
-    doc.mix_barcode = mix_barcode
+    # scan_compound on Legacy expects the SPP mix_barcode (e.g. "C_26D28X8"),
+    # NOT the item code ("C_EH0039") that the Console often sends as mix_barcode.
+    # spp_batch_no IS the correct Legacy mix_barcode identifier.
+    doc.mix_barcode = spp_batch or mix_barcode
     doc.spp_batch_no = spp_batch
-    doc.scan_compound = mix_barcode  # Legacy scan field wants the mix barcode
+    doc.scan_compound = spp_batch or mix_barcode
 
     # ── Approver fields ───────────────────────────────────────────────────────
     doc.quality_approver_id = dev_data.get("approver_id")
@@ -861,11 +864,19 @@ def populate_compound_deviation_fields(doc, data=None):
 
     # ── Resolve Legacy batch_no, stock_id, and stock_entry_reference ─────────
     # Ops uses SABB batch IDs (e.g. C_55EC01/26/04/28/001) which don't exist on
-    # Legacy.  We resolve via three passes:
-    #   Pass 1 — spp_batch_number (most precise; matches the SPP barcode)
-    #   Pass 2 — proper Legacy mix_barcode format "{item_code}_{spp_batch}"
-    #   Pass 3 — same passes repeated with docstatus=1 fallback (submitted SEs)
-    # After resolution we set BOTH stock_id (Data) and stock_entry_reference
+    # Legacy.  We resolve via four passes (first hit wins):
+    #
+    #   Pass 1 — SE Detail.spp_batch_number == spp_batch_no
+    #             (works when Legacy stores WITHOUT "C_" prefix, e.g. "26D28X8")
+    #   Pass 1b— strip leading "C_" from spp_batch and retry
+    #             (handles the common mismatch: Console sends "C_26D28X8",
+    #              Legacy stores "26D28X8" in spp_batch_number)
+    #   Pass 2 — SE Detail.mix_barcode == spp_batch_no
+    #             (KEY: Legacy mix_barcode IS the spp_batch_no: "C_26D28X8")
+    #   Pass 3 — SE Detail.mix_barcode == "{item_code}_{spp_batch}" or raw mix_barcode
+    #
+    # Each pass tries docstatus=0 first (draft, preferred), then docstatus=1.
+    # After resolution set BOTH stock_id (Data) and stock_entry_reference
     # (Link to Stock Entry) because Legacy CI validate() checks the latter.
     resolved_batch = None
     resolved_stock_id = None
@@ -873,10 +884,10 @@ def populate_compound_deviation_fields(doc, data=None):
 
     se_fields = ["parent", "batch_no", "source_ref_document", "source_ref_id"]
 
-    # Build the correct Legacy mix_barcode: "{item_code}_{spp_batch_no}"
-    # The payload's mix_barcode is often just the item code ("C_EH0039"), but
-    # Legacy SE Detail stores it as "C_EH0039_C_26D28X9".
     item_code_for_lookup = dev_data.get("item_code") or dev_data.get("compound_ref") or ""
+    # Legacy often stores mix_barcode as "C_26D28X8" and spp_batch_number as "26D28X8"
+    spp_batch_stripped = spp_batch.lstrip("C_") if spp_batch.startswith("C_") else spp_batch
+    # Compound format fallback: "{item_code}_{spp_batch}"
     legacy_mix_barcode = (
         f"{item_code_for_lookup}_{spp_batch}"
         if item_code_for_lookup and spp_batch
@@ -884,8 +895,8 @@ def populate_compound_deviation_fields(doc, data=None):
     )
 
     def _lookup_se_detail(extra_filters):
-        """Try SE Detail lookup with given extra filters, return first hit."""
-        for docstatus_val in [0, 1]:            # prefer draft (0), fall back to submitted (1)
+        """Try SE Detail lookup with given extra filters; prefer draft (0) over submitted (1)."""
+        for docstatus_val in [0, 1]:
             base = {"is_finished_item": 1, "docstatus": docstatus_val}
             row = frappe.db.get_value(
                 "Stock Entry Detail",
@@ -898,26 +909,38 @@ def populate_compound_deviation_fields(doc, data=None):
                 return row
         return None
 
-    # Pass 1 — spp_batch_number (most precise)
-    if spp_batch:
-        row = _lookup_se_detail({"spp_batch_number": spp_batch})
-        if row:
-            resolved_batch = row.batch_no
-            resolved_stock_id = row.parent
-            resolved_dc_id = row.source_ref_id
+    def _apply_row(row):
+        nonlocal resolved_batch, resolved_stock_id, resolved_dc_id
+        resolved_batch    = row.batch_no
+        resolved_stock_id = row.parent
+        resolved_dc_id    = row.source_ref_id
 
-    # Pass 2 — proper Legacy mix_barcode format
-    if not resolved_stock_id and legacy_mix_barcode:
-        row = _lookup_se_detail({"mix_barcode": legacy_mix_barcode})
-        if not row and legacy_mix_barcode != mix_barcode:
-            # Also try the raw mix_barcode as a fallback
-            row = _lookup_se_detail({"mix_barcode": mix_barcode})
-        if not row:
-            row = _lookup_se_detail({"batch_no": mix_barcode})
-        if row:
-            resolved_batch = row.batch_no
-            resolved_stock_id = row.parent
-            resolved_dc_id = row.source_ref_id
+    # Pass 1 — exact spp_batch_number match
+    if spp_batch and not resolved_stock_id:
+        row = _lookup_se_detail({"spp_batch_number": spp_batch})
+        if row: _apply_row(row)
+
+    # Pass 1b — stripped spp_batch_number (Legacy omits leading "C_")
+    if spp_batch_stripped and spp_batch_stripped != spp_batch and not resolved_stock_id:
+        row = _lookup_se_detail({"spp_batch_number": spp_batch_stripped})
+        if row: _apply_row(row)
+
+    # Pass 2 — mix_barcode == spp_batch_no  (THIS IS THE COMMON CASE on Legacy)
+    # e.g. Console sends spp_batch_no="C_26D28X8", Legacy stores mix_barcode="C_26D28X8"
+    if spp_batch and not resolved_stock_id:
+        row = _lookup_se_detail({"mix_barcode": spp_batch})
+        if row: _apply_row(row)
+
+    # Pass 3 — compound mix_barcode format or raw payload mix_barcode
+    if not resolved_stock_id:
+        for lookup_val in [legacy_mix_barcode, mix_barcode]:
+            if lookup_val and not resolved_stock_id:
+                row = _lookup_se_detail({"mix_barcode": lookup_val})
+                if not row:
+                    row = _lookup_se_detail({"batch_no": lookup_val})
+                if row:
+                    _apply_row(row)
+                    break
 
     if not resolved_stock_id:
         frappe.log_error(
