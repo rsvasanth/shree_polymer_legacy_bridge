@@ -687,8 +687,8 @@ def populate_cutbit_fields(doc, data=None):
     3.  Set ct_source_warehouse on each child row so create_stock_entry has
         an explicit per-row source rather than falling back to the header WH.
     """
-    if not doc.material_transfer_type:
-        doc.material_transfer_type = "Material Transfer"
+    # Note: Cut Bit Transfer doctype does NOT have material_transfer_type —
+    # that field belongs to Material Transfer. Do not set it here.
 
     try:
         spp_settings = frappe.get_single("SPP Settings")
