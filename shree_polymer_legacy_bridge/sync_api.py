@@ -782,40 +782,113 @@ def populate_cutbit_fields(doc, data=None):
 
 def populate_compound_deviation_fields(doc, data=None):
     """
-    Called when a Compound Deviation is synced. It maps the Deviation payload
-    to a fully populated Compound Inspection document on the legacy side.
+    Called when a Compound Deviation is synced. Maps the Console Deviation payload
+    to a fully populated Legacy Compound Inspection document.
+
+    Key mapping rules
+    -----------------
+    • scan_compound  → use mix_barcode (Legacy barcode), NOT Ops batch ID
+    • mix_barcode    → mix_barcode from payload
+    • spp_batch_no   → spp_batch_no from payload
+    • batch_no       → resolved from SE Detail via spp_batch_number lookup, NOT Ops batch ID
+    • stock_id       → SE Detail parent (Stock Entry name on Legacy)
+    • source_warehouse → "U3-Store - SPP INDIA" (Compound Inspection WH maps to U3 Store)
     """
     if not data:
         return
-        
+
     dev_data = data.get("compound_deviation_data", {})
     qi_data = data.get("quality_inspection_data", {})
-    
+
+    # ── Basic fields ──────────────────────────────────────────────────────────
     doc.posting_date = dev_data.get("posting_date")
     doc.posting_time = dev_data.get("inspection_time")
-    doc.scan_compound = dev_data.get("scan_compound")
-    doc.mix_barcode = dev_data.get("compound_ref")
-    doc.spp_batch_no = dev_data.get("batch_no")
-    doc.stock_id = dev_data.get("stock_id")
     doc.item_code = dev_data.get("item_code")
     doc.compound_ref = dev_data.get("compound_ref")
-    doc.batch_no = dev_data.get("batch_no")
     doc.dc_receipt_id = dev_data.get("dc_receipt_id")
     doc.batch_qty = dev_data.get("qty")
     doc.transfer_qty = dev_data.get("qty")
-    
     doc.status = dev_data.get("status")
     doc.remarks = dev_data.get("deviation_reason")
-    
     doc.operator_id = dev_data.get("operator_id")
     doc.operator_name = dev_data.get("operator_name")
-    
-    # Approver fields
+
+    # ── Legacy barcode fields ─────────────────────────────────────────────────
+    # mix_barcode is the Legacy identifier (e.g. C_55EC01_C_26D09X3).
+    # scan_compound on Legacy expects this value, NOT the Ops SABB batch ID.
+    mix_barcode = dev_data.get("mix_barcode") or dev_data.get("compound_ref") or ""
+    spp_batch = dev_data.get("spp_batch_no") or ""
+
+    doc.mix_barcode = mix_barcode
+    doc.spp_batch_no = spp_batch
+    doc.scan_compound = mix_barcode  # Legacy scan field wants the mix barcode
+
+    # ── Approver fields ───────────────────────────────────────────────────────
     doc.quality_approver_id = dev_data.get("approver_id")
     doc.quality_approver_name = dev_data.get("approver_name")
     doc.scan_quality_approver = dev_data.get("approver_id")
-    
-    # Map readings
+
+    # ── Source warehouse ──────────────────────────────────────────────────────
+    # Compound Inspection warehouse on Console maps to U3-Store on Legacy.
+    doc.source_warehouse = WAREHOUSE_MAP.get(
+        dev_data.get("source_warehouse", ""),
+        "U3-Store - SPP INDIA"
+    )
+
+    # ── Resolve Legacy batch_no and stock_id ──────────────────────────────────
+    # Ops uses SABB batch IDs (e.g. C_55EC01/26/04/28/001) which don't exist on Legacy.
+    # We resolve the Legacy batch_no via SE Detail.spp_batch_number lookup first,
+    # then fall back to mix_barcode lookup so stock_id (SE parent) is also set.
+    resolved_batch = None
+    resolved_stock_id = None
+    resolved_dc_id = None
+
+    se_fields = ["parent", "batch_no", "source_ref_document", "source_ref_id"]
+    base_filters = {"is_finished_item": 1, "docstatus": 0}
+
+    # Pass 1 — resolve via spp_batch_number (most precise)
+    if spp_batch:
+        row = frappe.db.get_value(
+            "Stock Entry Detail",
+            dict(base_filters, spp_batch_number=spp_batch),
+            se_fields,
+            as_dict=True,
+            order_by="creation desc"
+        )
+        if row:
+            resolved_batch = row.batch_no
+            resolved_stock_id = row.parent
+            resolved_dc_id = row.source_ref_id
+
+    # Pass 2 — resolve via mix_barcode if Pass 1 missed
+    if not resolved_batch and mix_barcode:
+        row = frappe.db.get_value(
+            "Stock Entry Detail",
+            dict(base_filters, mix_barcode=mix_barcode),
+            se_fields,
+            as_dict=True,
+            order_by="creation desc"
+        )
+        if not row:
+            row = frappe.db.get_value(
+                "Stock Entry Detail",
+                dict(base_filters, batch_no=mix_barcode),
+                se_fields,
+                as_dict=True,
+                order_by="creation desc"
+            )
+        if row:
+            resolved_batch = row.batch_no
+            resolved_stock_id = row.parent
+            resolved_dc_id = row.source_ref_id
+
+    doc.batch_no = resolved_batch or mix_barcode  # fallback: use mix_barcode itself
+    if resolved_stock_id:
+        doc.stock_id = resolved_stock_id
+    if not doc.dc_receipt_id and resolved_dc_id:
+        doc.dc_receipt_id = resolved_dc_id
+
+    # ── Map quality readings ──────────────────────────────────────────────────
     readings = qi_data.get("readings", [])
     for r in readings:
         spec = str(r.get("specification", "")).lower()
@@ -824,7 +897,7 @@ def populate_compound_deviation_fields(doc, data=None):
         max_v = r.get("max_value")
         r_status = r.get("status")
         oor = 1 if r_status == "Rejected" else 0
-        
+
         if "hardness" in spec:
             doc.hardness_observed = val
             doc.min_hardness = min_v
@@ -849,17 +922,3 @@ def populate_compound_deviation_fields(doc, data=None):
             doc.tc_90_max = max_v
             doc.no_enough_tc90 = oor
             doc.q_tc_90_observed = val
-
-    # Resolve stock_id/dc_receipt_id if missing (same logic as populate_compound_inspection_fields)
-    barcode = doc.scan_compound
-    if barcode:
-        filters = {"is_finished_item": 1, "docstatus": 0}
-        row = frappe.db.get_value("Stock Entry Detail", dict(filters, mix_barcode=barcode), ["parent", "source_ref_document", "source_ref_id"], as_dict=True, order_by="creation desc")
-        if not row:
-            row = frappe.db.get_value("Stock Entry Detail", dict(filters, batch_no=barcode), ["parent", "source_ref_document", "source_ref_id"], as_dict=True, order_by="creation desc")
-            
-        if row:
-            if not doc.stock_id:
-                doc.stock_id = row.parent
-            if not doc.dc_receipt_id and row.source_ref_id:
-                doc.dc_receipt_id = row.source_ref_id
