@@ -942,6 +942,12 @@ def populate_compound_deviation_fields(doc, data=None):
                     _apply_row(row)
                     break
 
+    # Pass 4 — last-ditch fallback: check the exact mix_barcode provided in the payload
+    # This handles cases where mixing was incorrectly tagged (e.g. with item code).
+    if not resolved_stock_id and mix_barcode:
+        row = _lookup_se_detail({"mix_barcode": mix_barcode})
+        if row: _apply_row(row)
+
     if not resolved_stock_id:
         frappe.log_error(
             title="populate_compound_deviation_fields: SE not found",
