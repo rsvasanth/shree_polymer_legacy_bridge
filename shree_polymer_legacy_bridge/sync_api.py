@@ -700,6 +700,53 @@ def _apply_compound_identity_to_doc(doc, identity, se_lookup):
             doc.batch_no = identity["mix_barcode"]
 
 
+def _apply_compound_header_to_doc(doc, payload_data):
+    """Copy legacy-mandatory header fields from compound_inspection_data.
+
+    Legacy Compound Inspection.validate() throws MandatoryError on:
+        scan_employee, operator_id, operator_name, batch_no, posting_date,
+        posting_time, qty (from batch_qty), cavity_no
+
+    For COMPOUND_INSPECTION these are populated by the mapping engine
+    (legacy_bridge_seeder.seed_compound_inspection_mapping). For
+    COMPOUND_DEVIATION the mapping is intentionally empty
+    (seed_compound_deviation_mapping leaves field_mappings = []), so the
+    populate function is the ONLY thing that can write them.
+
+    This shared helper covers BOTH paths so a Deviation gets the same
+    header coverage as a regular CI, and the Inspection path picks up a
+    safety-net write in case the mapping engine misses anything.
+
+    Idempotent: each field is only set if currently empty, so prior writes
+    by the mapping engine (or by other helpers) always take precedence.
+
+    Bug ref: Reference ID 1777721078171 — Compound Deviation sync to
+    Legacy failed with `MandatoryError: scan_employee, batch_no, qty,
+    posting_date, cavity_no` because the unification refactor (commit
+    1df2de8) replaced the deviation populate's per-field copies with the
+    shared helpers, but the shared helpers only covered identity / SE /
+    readings — not these legacy-mandatory header fields.
+    """
+    ci_data = payload_data.get("compound_inspection_data") or {}
+    if not ci_data:
+        return
+
+    # (source key in compound_inspection_data, target field on legacy CI doc)
+    field_pairs = [
+        ("operator_id",   "scan_employee"),
+        ("operator_id",   "operator_id"),
+        ("operator_name", "operator_name"),
+        ("batch_no",      "batch_no"),
+        ("posting_date",  "posting_date"),
+        ("posting_time",  "posting_time"),
+        ("batch_qty",     "qty"),
+        ("cavity_no",     "cavity_no"),
+    ]
+    for src_key, legacy_field in field_pairs:
+        if not doc.get(legacy_field) and ci_data.get(src_key) is not None:
+            doc.set(legacy_field, ci_data[src_key])
+
+
 def _apply_compound_readings_to_doc(doc, payload_data):
     """Write QC readings + spec ranges + OOR flags onto the legacy doc.
 
@@ -819,6 +866,7 @@ def populate_compound_inspection_fields(doc, data=None):
     identity  = _resolve_compound_identity(data)
     se_lookup = _lookup_legacy_stock_entry(identity)
     _apply_compound_identity_to_doc(doc, identity, se_lookup)
+    _apply_compound_header_to_doc(doc, data)
     _apply_compound_readings_to_doc(doc, data)
 
 @frappe.whitelist()
@@ -1043,6 +1091,7 @@ def populate_compound_deviation_fields(doc, data=None):
     identity  = _resolve_compound_identity(data)
     se_lookup = _lookup_legacy_stock_entry(identity)
     _apply_compound_identity_to_doc(doc, identity, se_lookup)
+    _apply_compound_header_to_doc(doc, data)
     _apply_compound_readings_to_doc(doc, data)
 
     # ── Step 2: Source warehouse mapping (Compound Inspection WH → U3 Store) ──
