@@ -496,113 +496,330 @@ def populate_dc_receipt_fields(doc, method):
                     if row.is_batch_item is None or str(row.is_batch_item) == "None":
                         row.is_batch_item = st_detail.get('is_batch_item')
 
-def populate_compound_inspection_fields(doc, data=None):
+# ════════════════════════════════════════════════════════════════════════════
+# Shared helpers for Compound Inspection / Compound Deviation population.
+#
+# Architecture: from Legacy's perspective, a Compound Deviation IS a Compound
+# Inspection — both create the same legacy doctype ("Compound Inspection").
+# The only difference is that a Deviation has scan_quality_approver populated
+# (driving Legacy's check_quality_approver_reading() path) and a deviation
+# reason captured as remarks.
+#
+# These helpers are the SINGLE source of truth for:
+#   1. Resolving the canonical compound identity from the Console payload
+#      (regardless of which payload block the identity lives in)
+#   2. Looking up the existing draft Stock Entry on Legacy by barcode
+#   3. Writing identity + SE-resolved fields onto the legacy doc
+#   4. Applying QC readings + spec ranges + OOR flags + q_*_observed fallbacks
+#
+# Both populate_compound_inspection_fields and populate_compound_deviation_fields
+# delegate to these helpers, eliminating ~200 lines of duplicated SE lookup logic.
+# ════════════════════════════════════════════════════════════════════════════
+
+def _resolve_compound_identity(payload_data):
+    """Extract canonical compound identity from a payload regardless of block.
+
+    Console payload may carry identity in:
+      • compound_inspection_data.<field>   (preferred — post-refactor canonical)
+      • compound_deviation_data.<field>    (pre-refactor backward compat)
+      • top-level payload.<field>          (older / Sheeting flows)
+
+    First non-empty wins per field.
+
+    Returns: dict with mix_barcode, spp_batch_no, item_code, batch_no,
+             compound_ref, dc_receipt_id (always strings, never None).
     """
-    Ensures critical fields are populated on the legacy CI document.
-    """
-    barcode = doc.get("scan_compound")
-    if not barcode:
-        frappe.log_error(
-            title="populate_compound_inspection_fields",
-            message="scan_compound is empty — cannot resolve stock_id"
+    ci_data = payload_data.get("compound_inspection_data") or {}
+    dev_data = payload_data.get("compound_deviation_data") or {}
+
+    def _pick(key):
+        return (
+            ci_data.get(key)
+            or dev_data.get(key)
+            or payload_data.get(key)
+            or ""
         )
-        return
 
-    # ── Field Population Fallback ─────────────────────────────────────────────
-    # If mappings are missing in the DB, ensure critical fields from the payload
-    # are directly assigned to the doc so that on_submit() logic succeeds.
-    if data:
-        ci_data = data.get("compound_inspection_data", {})
-        
-        # Critical for on_submit() validation logic
-        for field in [
-            "scan_quality_approver", "no_enough_hardness", "no_enough_sg", 
-            "no_enough_ts2", "no_enough_tc90", "hardness_observed", 
-            "sg_observed", "ts2_observed", "tc_90_observed",
-            "min_hardness", "max_hardness", "sg_min", "sg_max",
-            "ts2_min", "ts2_max", "tc_90_min", "tc_90_max"
-        ]:
-            if not doc.get(field) and ci_data.get(field):
-                doc.set(field, ci_data.get(field))
-
-    # ── Stock/DC Resolution ───────────────────────────────────────────────────
-    # Find the draft Manufacture SE for this compound barcode
-    # Robust lookup: check both mix_barcode AND batch_no (native)
-    filters = {
-        "is_finished_item": 1,
-        "docstatus": 0,                       # DRAFT — kept so CI can submit it
+    return {
+        "mix_barcode":   _pick("mix_barcode"),
+        "spp_batch_no":  _pick("spp_batch_no"),
+        "item_code":     _pick("item_code"),
+        "batch_no":      _pick("batch_no"),
+        "compound_ref":  _pick("compound_ref"),
+        "dc_receipt_id": _pick("dc_receipt_id"),
     }
-    
-    row = frappe.db.get_value(
-        "Stock Entry Detail",
-        dict(filters, mix_barcode=barcode),
-        ["parent", "source_ref_document", "source_ref_id"],
-        as_dict=True,
-        order_by="creation desc"
-    )
-    
-    if not row:
-        row = frappe.db.get_value(
-            "Stock Entry Detail",
-            dict(filters, batch_no=barcode),
-            ["parent", "source_ref_document", "source_ref_id"],
-            as_dict=True,
-            order_by="creation desc"
-        )
 
-    if row:
-        if not doc.stock_id:
-            doc.stock_id = row.parent
-        if not doc.dc_receipt_id and row.source_ref_id:
-            doc.dc_receipt_id = row.source_ref_id
-        
-        frappe.log_error(
-            title="Legacy Bridge CI Population SUCCESS",
-            message=f"Barcode: {barcode}\nResolved stock_id: {row.parent}\nResolved dc_receipt_id: {row.source_ref_id}"
-        )
-    else:
-        # Get some context for logging why it failed
-        recent_drafts = frappe.db.get_all(
-            "Stock Entry Detail",
-            filters={"is_finished_item": 1, "docstatus": 0},
-            fields=["parent", "mix_barcode", "batch_no"],
-            limit=5,
-            order_by="creation desc"
-        )
-        frappe.log_error(
-            title="Legacy Bridge CI Population FAILED",
-            message=(
-                f"No draft Stock Entry found on legacy site for barcode: {barcode}\n\n"
-                f"Recent Draft SE Details:\n{json.dumps(recent_drafts, indent=2)}\n\n"
-                f"Ensure the Mixing DCR was submitted on this site first."
+
+def _lookup_legacy_stock_entry(identity):
+    """Find the manufacturing draft Stock Entry on Legacy for a compound batch.
+
+    Legacy Compound Inspection.validate() requires self.stock_id to be set.
+    The SE was created upstream by the DCR / Master Batch Mixing flow; this
+    function locates it by barcode and returns its name.
+
+    Strategies tried in priority order (first hit wins, prefers draft over
+    submitted):
+      1. mix_barcode == spp_batch_no                      (most common)
+      2. spp_batch_number == stripped spp_batch_no        (Legacy without "C_")
+      3. spp_batch_number == spp_batch_no                 (direct match)
+      4. mix_barcode == payload mix_barcode               (when different)
+      5. mix_barcode == "{item_code}_{spp_batch_no}"      (compound format)
+      6. batch_no == payload mix_barcode                  (last-ditch fallback)
+
+    Returns: dict {stock_id, dc_receipt_id, batch_no, _strategy} or None.
+
+    On miss: emits a structured frappe.log_error with all attempted strategies
+    and the 5 most-recent draft SEs on Legacy — so ops can identify the root
+    cause (DCR not synced upstream, mix_barcode mismatch, etc.).
+    """
+    spp_batch    = identity["spp_batch_no"]
+    mix_barcode  = identity["mix_barcode"]
+    item_code    = identity["item_code"]
+    compound_ref = identity["compound_ref"]
+
+    se_fields = ["parent", "batch_no", "source_ref_document", "source_ref_id"]
+
+    def _query(filters):
+        for docstatus_val in (0, 1):  # prefer draft (legacy CI submits it)
+            row = frappe.db.get_value(
+                "Stock Entry Detail",
+                {**filters, "is_finished_item": 1, "docstatus": docstatus_val},
+                se_fields,
+                as_dict=True,
+                order_by="creation desc",
             )
+            if row:
+                return row
+        return None
+
+    # Build strategies in priority order
+    strategies = []
+    if spp_batch:
+        strategies.append(("mix_barcode == spp_batch_no", {"mix_barcode": spp_batch}))
+        if spp_batch.startswith("C_"):
+            stripped = spp_batch[2:]
+            strategies.append(
+                (f"spp_batch_number stripped ({stripped})",
+                 {"spp_batch_number": stripped})
+            )
+        strategies.append(("spp_batch_number direct", {"spp_batch_number": spp_batch}))
+
+    if mix_barcode and mix_barcode != spp_batch:
+        strategies.append(("payload mix_barcode", {"mix_barcode": mix_barcode}))
+
+    if item_code and spp_batch:
+        compound_format = f"{item_code}_{spp_batch}"
+        strategies.append(
+            (f"compound format ({compound_format})", {"mix_barcode": compound_format})
         )
 
-    # ── Quality Approver Readings Fallback ─────────────────────────────────────
-    # The new Console collects only the approver's scan ID, not separate re-readings.
-    # The legacy on_submit() calls check_quality_approver_reading() which requires
-    # q_*_observed fields. If any reading is OOR and a quality approver was scanned,
-    # copy the original observed values so the legacy validation passes.
+    if mix_barcode:
+        strategies.append(("batch_no fallback", {"batch_no": mix_barcode}))
+
+    for name, filters in strategies:
+        row = _query(filters)
+        if row:
+            return {
+                "stock_id":      row.parent,
+                "dc_receipt_id": row.source_ref_id,
+                "batch_no":      row.batch_no,
+                "_strategy":     name,
+            }
+
+    # All strategies missed — emit structured diagnostic log for ops
+    recent_drafts = frappe.db.get_all(
+        "Stock Entry Detail",
+        filters={"is_finished_item": 1, "docstatus": 0},
+        fields=["parent", "mix_barcode", "spp_batch_number", "batch_no"],
+        limit=5,
+        order_by="creation desc",
+    )
+    frappe.log_error(
+        title="Bridge SE Lookup FAILED — DCR may not be synced",
+        message=(
+            "Could not resolve Stock Entry for compound batch.\n\n"
+            f"Identity attempted:\n"
+            f"  spp_batch_no:  {spp_batch!r}\n"
+            f"  mix_barcode:   {mix_barcode!r}\n"
+            f"  item_code:     {item_code!r}\n"
+            f"  compound_ref:  {compound_ref!r}\n\n"
+            f"Strategies tried (in order):\n"
+            + "\n".join(f"  • {name}: {filters}" for name, filters in strategies)
+            + f"\n\nRecent draft SE Details on legacy (last 5):\n"
+            f"{json.dumps(recent_drafts, indent=2, default=str)}\n\n"
+            "Most likely cause: the upstream Master Batch Mixing or DCR for "
+            "this batch was not synced to Legacy. Check Console Transaction "
+            "Log for the original mixing entry."
+        ),
+    )
+    return None
+
+
+def _apply_compound_identity_to_doc(doc, identity, se_lookup):
+    """Write resolved compound identity onto the legacy Compound Inspection doc.
+
+    SINGLE place that sets stock_id, stock_entry_reference, dc_receipt_id,
+    batch_no, mix_barcode, spp_batch_no, scan_compound, compound_ref, item_code.
+
+    Idempotent: only sets a field if currently empty (so any prior population
+    via mapping engine takes precedence).
+    """
+    legacy_barcode = identity["spp_batch_no"] or identity["mix_barcode"]
+
+    # Identity fields (from canonical resolved identity)
+    if not doc.get("scan_compound"):
+        doc.scan_compound = legacy_barcode
+    if not doc.get("mix_barcode"):
+        doc.mix_barcode = legacy_barcode
+    if not doc.get("spp_batch_no"):
+        doc.spp_batch_no = identity["spp_batch_no"]
+    if not doc.get("compound_ref"):
+        doc.compound_ref = identity["compound_ref"] or identity["item_code"]
+    if not doc.get("item_code"):
+        doc.item_code = identity["item_code"] or identity["compound_ref"]
+
+    # SE-resolved fields (from the lookup result)
+    if se_lookup:
+        if not doc.get("stock_id"):
+            doc.stock_id = se_lookup["stock_id"]
+        # stock_entry_reference is the Link field that Legacy validate()
+        # checks in some installs. Always populate alongside stock_id.
+        if hasattr(doc, "stock_entry_reference") and not doc.get("stock_entry_reference"):
+            doc.stock_entry_reference = se_lookup["stock_id"]
+        if not doc.get("dc_receipt_id"):
+            doc.dc_receipt_id = se_lookup["dc_receipt_id"] or identity["dc_receipt_id"]
+        # Use legacy's batch_no (different format from Ops)
+        if se_lookup["batch_no"] and not doc.get("batch_no"):
+            doc.batch_no = se_lookup["batch_no"]
+    else:
+        # SE not found — fall back to whatever identity gave us. log_error
+        # was already emitted by _lookup_legacy_stock_entry.
+        if not doc.get("dc_receipt_id"):
+            doc.dc_receipt_id = identity["dc_receipt_id"]
+        if not doc.get("batch_no"):
+            doc.batch_no = identity["mix_barcode"]
+
+
+def _apply_compound_readings_to_doc(doc, payload_data):
+    """Write QC readings + spec ranges + OOR flags onto the legacy doc.
+
+    Accepts two payload shapes:
+      1. Flat keys in compound_inspection_data (preferred):
+            hardness_observed, no_enough_hardness, min_hardness, ...
+      2. readings[] array in quality_inspection_data (fallback):
+            [{specification, reading_1, min_value, max_value, status}, ...]
+
+    Also handles the Quality Approver readings fallback: when readings are
+    OOR + scan_quality_approver is set, copies <x>_observed → q_<x>_observed
+    so Legacy's check_quality_approver_reading() doesn't throw.
+    """
+    ci_data = payload_data.get("compound_inspection_data") or {}
+    qi_data = payload_data.get("quality_inspection_data") or {}
+
+    # Path 1 — flat field copy (preferred; Console refactor canonical)
+    flat_fields = [
+        "scan_quality_approver",
+        "hardness_observed", "no_enough_hardness", "min_hardness", "max_hardness",
+        "sg_observed",       "no_enough_sg",       "sg_min",       "sg_max",
+        "ts2_observed",      "no_enough_ts2",      "ts2_min",      "ts2_max",
+        "tc_90_observed",    "no_enough_tc90",     "tc_90_min",    "tc_90_max",
+    ]
+    for field in flat_fields:
+        if not doc.get(field) and ci_data.get(field) is not None:
+            doc.set(field, ci_data[field])
+
+    # Path 2 — readings[] array fallback (older payload shape)
+    spec_dispatch = {
+        "hardness":         ("hardness_observed", "min_hardness", "max_hardness", "no_enough_hardness"),
+        "specific gravity": ("sg_observed",       "sg_min",        "sg_max",       "no_enough_sg"),
+        "sg":               ("sg_observed",       "sg_min",        "sg_max",       "no_enough_sg"),
+        "ts2":              ("ts2_observed",      "ts2_min",       "ts2_max",      "no_enough_ts2"),
+    }
+    for r in qi_data.get("readings", []) or []:
+        spec_lc = str(r.get("specification", "")).lower().strip()
+        if "tc" in spec_lc and "90" in spec_lc:
+            obs_f, min_f, max_f, oor_f = (
+                "tc_90_observed", "tc_90_min", "tc_90_max", "no_enough_tc90"
+            )
+        elif spec_lc in spec_dispatch:
+            obs_f, min_f, max_f, oor_f = spec_dispatch[spec_lc]
+        else:
+            continue
+
+        oor = 1 if r.get("status") == "Rejected" else 0
+        if not doc.get(obs_f):
+            doc.set(obs_f, r.get("reading_1"))
+        if not doc.get(min_f):
+            doc.set(min_f, r.get("min_value"))
+        if not doc.get(max_f):
+            doc.set(max_f, r.get("max_value"))
+        if doc.get(oor_f) is None:
+            doc.set(oor_f, oor)
+
+    # Path 3 — Quality Approver readings fallback
+    # Legacy's check_quality_approver_reading() throws if any q_<x>_observed
+    # is empty when readings are OOR + scan_quality_approver is set.
     oor_flags = ["no_enough_hardness", "no_enough_sg", "no_enough_ts2", "no_enough_tc90"]
-    reading_pairs = [
+    pairs = [
         ("q_hardness_observed", "hardness_observed"),
         ("q_sg_observed",       "sg_observed"),
         ("q_ts2_observed",      "ts2_observed"),
         ("q_tc_90_observed",    "tc_90_observed"),
     ]
-    any_oor = any(doc.get(f) for f in oor_flags)
-    if any_oor and doc.get("scan_quality_approver"):
-        for q_field, orig_field in reading_pairs:
+    if any(doc.get(f) for f in oor_flags) and doc.get("scan_quality_approver"):
+        for q_field, orig_field in pairs:
             if not doc.get(q_field) and doc.get(orig_field):
                 doc.set(q_field, doc.get(orig_field))
-        frappe.log_error(
-            title="Legacy Bridge CI: Quality Approver Readings Fallback Applied",
-            message=(
-                f"scan_quality_approver: {doc.get('scan_quality_approver')}\n"
-                f"OOR flags: { {f: doc.get(f) for f in oor_flags} }\n"
-                f"Copied original readings into q_*_observed for legacy validation."
-            )
-        )
+
+
+def _apply_deviation_extras(doc, payload_data):
+    """Apply Compound Deviation-specific extras on top of a populated CI doc.
+
+    Called AFTER the shared identity/SE/readings helpers have populated
+    the CI body. Adds the four things that distinguish a Deviation from
+    a regular Compound Inspection:
+
+      • status              (QM's decision: Accepted / Rejected / Rework)
+      • scan_quality_approver + quality_approver_id + quality_approver_name
+      • remarks             (deviation_reason)
+      • posting_date / posting_time  (deviation event time)
+    """
+    dev_data = payload_data.get("compound_deviation_data") or {}
+
+    if dev_data.get("status"):
+        doc.status = dev_data["status"]
+
+    if dev_data.get("approver_id"):
+        doc.scan_quality_approver = dev_data["approver_id"]
+        doc.quality_approver_id   = dev_data["approver_id"]
+        doc.quality_approver_name = dev_data.get("approver_name") or ""
+
+    if dev_data.get("deviation_reason"):
+        doc.remarks = dev_data["deviation_reason"]
+
+    if dev_data.get("posting_date"):
+        doc.posting_date = dev_data["posting_date"]
+    if dev_data.get("inspection_time"):
+        doc.posting_time = dev_data["inspection_time"]
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# Public populate functions — thin orchestrators over the shared helpers.
+# ════════════════════════════════════════════════════════════════════════════
+
+def populate_compound_inspection_fields(doc, data=None):
+    """Populate a legacy Compound Inspection from a Console CI payload.
+
+    Pipeline: identity → SE lookup → identity write → readings.
+    Each step lives in a shared helper, ensuring single source of truth.
+    """
+    if not data:
+        return
+
+    identity  = _resolve_compound_identity(data)
+    se_lookup = _lookup_legacy_stock_entry(identity)
+    _apply_compound_identity_to_doc(doc, identity, se_lookup)
+    _apply_compound_readings_to_doc(doc, data)
 
 @frappe.whitelist()
 def bulk_release_clips(barcodes):
@@ -805,200 +1022,49 @@ def populate_cutbit_fields(doc, data=None):
         )
 
 def populate_compound_deviation_fields(doc, data=None):
-    """
-    Called when a Compound Deviation is synced. Maps the Console Deviation payload
-    to a fully populated Legacy Compound Inspection document.
+    """Populate a legacy Compound Inspection from a Console Deviation payload.
 
-    Key mapping rules
-    -----------------
-    • scan_compound  → use mix_barcode (Legacy barcode), NOT Ops batch ID
-    • mix_barcode    → mix_barcode from payload
-    • spp_batch_no   → spp_batch_no from payload
-    • batch_no       → resolved from SE Detail via spp_batch_number lookup, NOT Ops batch ID
-    • stock_id       → SE Detail parent (Stock Entry name on Legacy)
-    • source_warehouse → "U3-Store - SPP INDIA" (Compound Inspection WH maps to U3 Store)
+    Architectural note: from Legacy's perspective, a Compound Deviation IS a
+    Compound Inspection — both create the same legacy doctype. This function
+    delegates ALL identity/SE/readings logic to the same helpers as
+    populate_compound_inspection_fields, then layers on the deviation-specific
+    extras (QM signoff, status override, deviation reason).
+
+    The previous implementation had ~200 lines of duplicated SE lookup logic
+    that drifted out of sync with the Console payload shape (resulting in the
+    "Stock Entry reference not found" bug when identity moved from
+    compound_deviation_data into compound_inspection_data). This thin wrapper
+    eliminates the drift surface.
     """
     if not data:
         return
 
-    dev_data = data.get("compound_deviation_data", {})
-    qi_data = data.get("quality_inspection_data", {})
+    # ── Step 1: SAME identity + SE + readings pipeline as Compound Inspection ──
+    identity  = _resolve_compound_identity(data)
+    se_lookup = _lookup_legacy_stock_entry(identity)
+    _apply_compound_identity_to_doc(doc, identity, se_lookup)
+    _apply_compound_readings_to_doc(doc, data)
 
-    # ── Basic fields ──────────────────────────────────────────────────────────
-    doc.posting_date = dev_data.get("posting_date")
-    doc.posting_time = dev_data.get("inspection_time")
-    doc.item_code = dev_data.get("item_code")
-    doc.compound_ref = dev_data.get("compound_ref")
-    doc.dc_receipt_id = dev_data.get("dc_receipt_id")
-    doc.batch_qty = dev_data.get("qty")
-    doc.transfer_qty = dev_data.get("qty")
-    doc.status = dev_data.get("status")
-    doc.remarks = dev_data.get("deviation_reason")
-    doc.operator_id = dev_data.get("operator_id")
-    doc.operator_name = dev_data.get("operator_name")
-
-    # ── Legacy barcode fields ─────────────────────────────────────────────────
-    # mix_barcode is the Legacy identifier (e.g. C_55EC01_C_26D09X3).
-    # scan_compound on Legacy expects this value, NOT the Ops SABB batch ID.
-    mix_barcode = dev_data.get("mix_barcode") or dev_data.get("compound_ref") or ""
-    spp_batch = dev_data.get("spp_batch_no") or ""
-
-    # scan_compound on Legacy expects the SPP mix_barcode (e.g. "C_26D28X8"),
-    # NOT the item code ("C_EH0039") that the Console often sends as mix_barcode.
-    # spp_batch_no IS the correct Legacy mix_barcode identifier.
-    doc.mix_barcode = spp_batch or mix_barcode
-    doc.spp_batch_no = spp_batch
-    doc.scan_compound = spp_batch or mix_barcode
-
-    # ── Approver fields ───────────────────────────────────────────────────────
-    doc.quality_approver_id = dev_data.get("approver_id")
-    doc.quality_approver_name = dev_data.get("approver_name")
-    doc.scan_quality_approver = dev_data.get("approver_id")
-
-    # ── Source warehouse ──────────────────────────────────────────────────────
-    # Compound Inspection warehouse on Console maps to U3-Store on Legacy.
-    doc.source_warehouse = WAREHOUSE_MAP.get(
-        dev_data.get("source_warehouse", ""),
-        "U3-Store - SPP INDIA"
-    )
-
-    # ── Resolve Legacy batch_no, stock_id, and stock_entry_reference ─────────
-    # Ops uses SABB batch IDs (e.g. C_55EC01/26/04/28/001) which don't exist on
-    # Legacy.  We resolve via four passes (first hit wins):
-    #
-    #   Pass 1 — SE Detail.spp_batch_number == spp_batch_no
-    #             (works when Legacy stores WITHOUT "C_" prefix, e.g. "26D28X8")
-    #   Pass 1b— strip leading "C_" from spp_batch and retry
-    #             (handles the common mismatch: Console sends "C_26D28X8",
-    #              Legacy stores "26D28X8" in spp_batch_number)
-    #   Pass 2 — SE Detail.mix_barcode == spp_batch_no
-    #             (KEY: Legacy mix_barcode IS the spp_batch_no: "C_26D28X8")
-    #   Pass 3 — SE Detail.mix_barcode == "{item_code}_{spp_batch}" or raw mix_barcode
-    #
-    # Each pass tries docstatus=0 first (draft, preferred), then docstatus=1.
-    # After resolution set BOTH stock_id (Data) and stock_entry_reference
-    # (Link to Stock Entry) because Legacy CI validate() checks the latter.
-    resolved_batch = None
-    resolved_stock_id = None
-    resolved_dc_id = None
-
-    se_fields = ["parent", "batch_no", "source_ref_document", "source_ref_id"]
-
-    item_code_for_lookup = dev_data.get("item_code") or dev_data.get("compound_ref") or ""
-    # Legacy often stores mix_barcode as "C_26D28X8" and spp_batch_number as "26D28X8"
-    spp_batch_stripped = spp_batch.lstrip("C_") if spp_batch.startswith("C_") else spp_batch
-    # Compound format fallback: "{item_code}_{spp_batch}"
-    legacy_mix_barcode = (
-        f"{item_code_for_lookup}_{spp_batch}"
-        if item_code_for_lookup and spp_batch
-        else mix_barcode
-    )
-
-    def _lookup_se_detail(extra_filters):
-        """Try SE Detail lookup with given extra filters; prefer draft (0) over submitted (1)."""
-        for docstatus_val in [0, 1]:
-            base = {"is_finished_item": 1, "docstatus": docstatus_val}
-            row = frappe.db.get_value(
-                "Stock Entry Detail",
-                dict(base, **extra_filters),
-                se_fields,
-                as_dict=True,
-                order_by="creation desc"
-            )
-            if row:
-                return row
-        return None
-
-    def _apply_row(row):
-        nonlocal resolved_batch, resolved_stock_id, resolved_dc_id
-        resolved_batch    = row.batch_no
-        resolved_stock_id = row.parent
-        resolved_dc_id    = row.source_ref_id
-
-    # Pass 1 — exact spp_batch_number match
-    if spp_batch and not resolved_stock_id:
-        row = _lookup_se_detail({"spp_batch_number": spp_batch})
-        if row: _apply_row(row)
-
-    # Pass 1b — stripped spp_batch_number (Legacy omits leading "C_")
-    if spp_batch_stripped and spp_batch_stripped != spp_batch and not resolved_stock_id:
-        row = _lookup_se_detail({"spp_batch_number": spp_batch_stripped})
-        if row: _apply_row(row)
-
-    # Pass 2 — mix_barcode == spp_batch_no  (THIS IS THE COMMON CASE on Legacy)
-    # e.g. Console sends spp_batch_no="C_26D28X8", Legacy stores mix_barcode="C_26D28X8"
-    if spp_batch and not resolved_stock_id:
-        row = _lookup_se_detail({"mix_barcode": spp_batch})
-        if row: _apply_row(row)
-
-    # Pass 3 — compound mix_barcode format or raw payload mix_barcode
-    if not resolved_stock_id:
-        for lookup_val in [legacy_mix_barcode, mix_barcode]:
-            if lookup_val and not resolved_stock_id:
-                row = _lookup_se_detail({"mix_barcode": lookup_val})
-                if not row:
-                    row = _lookup_se_detail({"batch_no": lookup_val})
-                if row:
-                    _apply_row(row)
-                    break
-
-    # Pass 4 — last-ditch fallback: check the exact mix_barcode provided in the payload
-    # This handles cases where mixing was incorrectly tagged (e.g. with item code).
-    if not resolved_stock_id and mix_barcode:
-        row = _lookup_se_detail({"mix_barcode": mix_barcode})
-        if row: _apply_row(row)
-
-    if not resolved_stock_id:
-        frappe.log_error(
-            title="populate_compound_deviation_fields: SE not found",
-            message=(
-                f"Could not resolve Manufacturing SE for deviation.\n"
-                f"spp_batch={spp_batch!r}, legacy_mix_barcode={legacy_mix_barcode!r}, "
-                f"mix_barcode={mix_barcode!r}\n"
-                f"Hint: ensure the DCR for this batch was synced to Legacy before the deviation."
-            )
+    # ── Step 2: Source warehouse mapping (Compound Inspection WH → U3 Store) ──
+    dev_data = data.get("compound_deviation_data") or {}
+    if not doc.get("source_warehouse"):
+        doc.source_warehouse = WAREHOUSE_MAP.get(
+            dev_data.get("source_warehouse", ""),
+            "U3-Store - SPP INDIA"
         )
 
-    doc.batch_no = resolved_batch or mix_barcode  # fallback: use mix_barcode itself
-    if resolved_stock_id:
-        doc.stock_id = resolved_stock_id
-        # stock_entry_reference is a Link field checked by Legacy CI validate() —
-        # it must point to a real Stock Entry record.
-        doc.stock_entry_reference = resolved_stock_id
-    if not doc.dc_receipt_id and resolved_dc_id:
-        doc.dc_receipt_id = resolved_dc_id
+    # ── Step 3: Quantity fields (Deviation-specific shape: dev_data.qty) ──────
+    if dev_data.get("qty") is not None:
+        if not doc.get("batch_qty"):
+            doc.batch_qty = dev_data["qty"]
+        if not doc.get("transfer_qty"):
+            doc.transfer_qty = dev_data["qty"]
 
-    # ── Map quality readings ──────────────────────────────────────────────────
-    readings = qi_data.get("readings", [])
-    for r in readings:
-        spec = str(r.get("specification", "")).lower()
-        val = r.get("reading_1")
-        min_v = r.get("min_value")
-        max_v = r.get("max_value")
-        r_status = r.get("status")
-        oor = 1 if r_status == "Rejected" else 0
+    if dev_data.get("operator_id") and not doc.get("operator_id"):
+        doc.operator_id = dev_data["operator_id"]
+    if dev_data.get("operator_name") and not doc.get("operator_name"):
+        doc.operator_name = dev_data["operator_name"]
 
-        if "hardness" in spec:
-            doc.hardness_observed = val
-            doc.min_hardness = min_v
-            doc.max_hardness = max_v
-            doc.no_enough_hardness = oor
-            doc.q_hardness_observed = val
-        elif "specific gravity" in spec or "sg" in spec:
-            doc.sg_observed = val
-            doc.sg_min = min_v
-            doc.sg_max = max_v
-            doc.no_enough_sg = oor
-            doc.q_sg_observed = val
-        elif "ts2" in spec:
-            doc.ts2_observed = val
-            doc.ts2_min = min_v
-            doc.ts2_max = max_v
-            doc.no_enough_ts2 = oor
-            doc.q_ts2_observed = val
-        elif "tc" in spec and "90" in spec:
-            doc.tc_90_observed = val
-            doc.tc_90_min = min_v
-            doc.tc_90_max = max_v
-            doc.no_enough_tc90 = oor
-            doc.q_tc_90_observed = val
+    # ── Step 4: Apply Deviation-specific extras (the only thing that ─────────
+    #           distinguishes a Deviation from a regular CI on Legacy) ────────
+    _apply_deviation_extras(doc, data)
