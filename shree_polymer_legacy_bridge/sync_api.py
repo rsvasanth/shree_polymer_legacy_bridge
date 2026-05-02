@@ -823,13 +823,14 @@ def _apply_deviation_extras(doc, payload_data):
     """Apply Compound Deviation-specific extras on top of a populated CI doc.
 
     Called AFTER the shared identity/SE/readings helpers have populated
-    the CI body. Adds the four things that distinguish a Deviation from
-    a regular Compound Inspection:
+    the CI body. Adds the things that distinguish a Deviation from a
+    regular Compound Inspection:
 
       • status              (QM's decision: Accepted / Rejected / Rework)
       • scan_quality_approver + quality_approver_id + quality_approver_name
       • remarks             (deviation_reason)
       • posting_date / posting_time  (deviation event time)
+      • cavity_no fallback  (see comment below)
     """
     dev_data = payload_data.get("compound_deviation_data") or {}
 
@@ -848,6 +849,42 @@ def _apply_deviation_extras(doc, payload_data):
         doc.posting_date = dev_data["posting_date"]
     if dev_data.get("inspection_time"):
         doc.posting_time = dev_data["inspection_time"]
+
+    # ── cavity_no fallback (TEMPORARY — track follow-up task) ─────────
+    # cavity_no was declared in the Console Process Template + Bridge
+    # mapping (`compound_inspection_data.cavity_no` → `cavity_no`) but
+    # never wired through end-to-end on Console: no field on the
+    # Console Inspection doctype, no input on the Dash UI. So the
+    # Compound Deviation payload never carries cavity_no, and Legacy
+    # Compound Inspection.validate() rejects with MandatoryError.
+    #
+    # Until cavity_no is wired through Console (doctype field + Dash
+    # input + payload include), default to 1 here so Deviations can
+    # submit. Most compounds run on a single cavity, so 1 is the right
+    # statistical default — but log every fallback so ops can spot any
+    # production runs that genuinely had multi-cavity moulds.
+    #
+    # Bug ref: Reference ID 1777721078171 (staging, 2026-05-02).
+    if not doc.get("cavity_no"):
+        try:
+            frappe.log_error(
+                title="Bridge: Deviation cavity_no defaulted to 1",
+                message=(
+                    "compound_inspection_data.cavity_no missing from "
+                    "Compound Deviation payload — defaulted to 1 on the "
+                    "Legacy Compound Inspection. Track Console wiring "
+                    "(doctype field + Dash UI input + payload include) "
+                    "as a follow-up task.\n\n"
+                    f"scan_compound: {doc.get('scan_compound')!r}\n"
+                    f"batch_no:      {doc.get('batch_no')!r}\n"
+                    f"reference_id:  {payload_data.get('reference_id')!r}\n"
+                ),
+            )
+        except Exception:
+            # log_error itself can fail in test contexts; never block
+            # the actual sync because of a logging failure.
+            pass
+        doc.cavity_no = 1
 
 
 # ════════════════════════════════════════════════════════════════════════════
