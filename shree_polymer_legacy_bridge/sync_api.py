@@ -364,6 +364,15 @@ def find_existing_record(reference_id, payload=None, process_type=None):
                 return frappe._dict({"name": name, "doctype": "Material Transfer"})
         return None
 
+    if process_type == "BLANKING_DC_ENTRY":
+        if reference_id:
+            name = frappe.db.get_value(
+                "Blanking DC Entry", {"stock_entry_reference": reference_id}, "name"
+            )
+            if name:
+                return frappe._dict({"name": name, "doctype": "Blanking DC Entry"})
+        return None
+
     # Default: MIXING_PROCESS and any other process with reference_id
     if not reference_id:
         return None
