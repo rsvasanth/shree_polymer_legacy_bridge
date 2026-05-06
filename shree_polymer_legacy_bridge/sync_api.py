@@ -248,6 +248,9 @@ def sync_process_transaction(payload, process_type, reference_id=None):
             populate_cutbit_fields(legacy_doc, payload_data)
         elif process_type == "COMPOUND_DEVIATION":
             populate_compound_deviation_fields(legacy_doc, payload_data)
+        elif process_type == "BULK_CLIP_RELEASE":
+            # Header fields are mapped via the engine; any extra enrichment goes here
+            pass
 
         bridge_log.transformed_data = json.dumps(transformed_data, indent=4, default=str)
         bridge_log.save(ignore_permissions=True)
@@ -273,11 +276,24 @@ def sync_process_transaction(payload, process_type, reference_id=None):
         bridge_log.reference_doctype = legacy_doc.doctype
         bridge_log.reference_name = legacy_doc.name
         
+        # 7. Extract Generated Batch Number (Process-specific)
+        legacy_spp_batch_no = None
+        if process_type == "SHEETING_PROCESS":
+            # Material Transfer in legacy sets stock_entry_ref or stock_entry_reference
+            se_name = legacy_doc.get("stock_entry_ref") or legacy_doc.get("stock_entry_reference")
+            if se_name:
+                legacy_spp_batch_no = frappe.db.get_value(
+                    "Stock Entry Detail",
+                    {"parent": se_name, "is_finished_item": 1},
+                    "spp_batch_number"
+                )
+
         result = {
             "status": "Success",
             "reference_doctype": legacy_doc.doctype,
             "reference_name": legacy_doc.name,
             "stock_entry_reference": legacy_doc.get("stock_entry_reference"),
+            "legacy_spp_batch_no": legacy_spp_batch_no,
             "log_name": bridge_log.name,
             "message": bridge_log.result_message
         }
@@ -823,13 +839,14 @@ def _apply_deviation_extras(doc, payload_data):
     """Apply Compound Deviation-specific extras on top of a populated CI doc.
 
     Called AFTER the shared identity/SE/readings helpers have populated
-    the CI body. Adds the four things that distinguish a Deviation from
-    a regular Compound Inspection:
+    the CI body. Adds the things that distinguish a Deviation from a
+    regular Compound Inspection:
 
       • status              (QM's decision: Accepted / Rejected / Rework)
       • scan_quality_approver + quality_approver_id + quality_approver_name
       • remarks             (deviation_reason)
       • posting_date / posting_time  (deviation event time)
+      • cavity_no fallback  (see comment below)
     """
     dev_data = payload_data.get("compound_deviation_data") or {}
 
@@ -848,6 +865,42 @@ def _apply_deviation_extras(doc, payload_data):
         doc.posting_date = dev_data["posting_date"]
     if dev_data.get("inspection_time"):
         doc.posting_time = dev_data["inspection_time"]
+
+    # ── cavity_no fallback (TEMPORARY — track follow-up task) ─────────
+    # cavity_no was declared in the Console Process Template + Bridge
+    # mapping (`compound_inspection_data.cavity_no` → `cavity_no`) but
+    # never wired through end-to-end on Console: no field on the
+    # Console Inspection doctype, no input on the Dash UI. So the
+    # Compound Deviation payload never carries cavity_no, and Legacy
+    # Compound Inspection.validate() rejects with MandatoryError.
+    #
+    # Until cavity_no is wired through Console (doctype field + Dash
+    # input + payload include), default to 1 here so Deviations can
+    # submit. Most compounds run on a single cavity, so 1 is the right
+    # statistical default — but log every fallback so ops can spot any
+    # production runs that genuinely had multi-cavity moulds.
+    #
+    # Bug ref: Reference ID 1777721078171 (staging, 2026-05-02).
+    if not doc.get("cavity_no"):
+        try:
+            frappe.log_error(
+                title="Bridge: Deviation cavity_no defaulted to 1",
+                message=(
+                    "compound_inspection_data.cavity_no missing from "
+                    "Compound Deviation payload — defaulted to 1 on the "
+                    "Legacy Compound Inspection. Track Console wiring "
+                    "(doctype field + Dash UI input + payload include) "
+                    "as a follow-up task.\n\n"
+                    f"scan_compound: {doc.get('scan_compound')!r}\n"
+                    f"batch_no:      {doc.get('batch_no')!r}\n"
+                    f"reference_id:  {payload_data.get('reference_id')!r}\n"
+                ),
+            )
+        except Exception:
+            # log_error itself can fail in test contexts; never block
+            # the actual sync because of a logging failure.
+            pass
+        doc.cavity_no = 1
 
 
 # ════════════════════════════════════════════════════════════════════════════

@@ -20,17 +20,37 @@ Run with:
 """
 
 import unittest
+from unittest.mock import patch
 
-from shree_polymer_legacy_bridge.sync_api import _apply_compound_header_to_doc
+from shree_polymer_legacy_bridge.sync_api import (
+    _apply_compound_header_to_doc,
+    _apply_deviation_extras,
+)
 
 
 class MockDoc(dict):
     """Minimal stand-in for a Frappe Document.
 
-    Implements get/set/has-key the way a Frappe Document does — falsy
-    values count as "empty" so the populate helper's idempotency guard
-    (`if not doc.get(field):`) is exercised correctly.
+    Bridges attribute-style access (`doc.x = 1`, `doc.x`) and the
+    Document API (`doc.get`, `doc.set`) to a single dict store — same
+    way real Frappe Documents do. This is needed because the populate
+    helpers mix both styles: `_apply_compound_header_to_doc` uses
+    `doc.set(...)`, but `_apply_deviation_extras` uses `doc.attr = ...`.
+
+    Falsy values count as "empty" so the helpers' idempotency guards
+    (`if not doc.get(field):`) are exercised correctly.
     """
+
+    def __setattr__(self, key, value):
+        self[key] = value
+
+    def __getattr__(self, key):
+        # __getattr__ only fires when normal lookup fails, so dict's
+        # own dunders (__class__, __dict__, ...) keep working.
+        try:
+            return self[key]
+        except KeyError:
+            raise AttributeError(key)
 
     def get(self, key, default=None):
         return super().get(key, default)
@@ -166,6 +186,103 @@ class TestApplyCompoundHeaderToDoc(unittest.TestCase):
         self.assertEqual(doc.get("qty"),          18.205)
         self.assertEqual(doc.get("posting_date"), "2026-05-02")
         self.assertEqual(doc.get("cavity_no"),    4)
+
+
+class TestApplyDeviationExtrasCavityFallback(unittest.TestCase):
+    """Tests for _apply_deviation_extras' cavity_no fallback.
+
+    Bug ref: Reference ID 1777721078171 (follow-up) — after fixing the
+    five-field MandatoryError via _apply_compound_header_to_doc, staging
+    surfaced a remaining cavity_no MandatoryError on Legacy. cavity_no
+    is declared in the Console Process Template + Bridge mapping but
+    never wired through on Console (no doctype field, no Dash UI input).
+    Until that's wired, default to 1 here so Deviations can submit, and
+    log every fallback for traceability.
+    """
+
+    def _deviation_payload(self, with_cavity=False):
+        """Minimal Compound Deviation payload — mirrors the staging shape.
+
+        Set with_cavity=True to simulate a future state where cavity_no
+        IS being captured on Console and arrives in the payload.
+        """
+        ci_data = {
+            "scan_compound": "c_26D27X17",
+            "spp_batch_no":  "c_26D27X17",
+            "operator_id":   "hr-emp-00114",
+            "batch_no":      "C_EH0039/26/04/27/005",
+            "batch_qty":     18.205,
+            "posting_date":  "2026-05-02",
+        }
+        if with_cavity:
+            ci_data["cavity_no"] = 4
+
+        return {
+            "reference_id": "1777721078171",
+            "compound_inspection_data": ci_data,
+            "compound_deviation_data": {
+                "status":           "Accepted",
+                "approver_id":      "hr-emp-00114",
+                "approver_name":    "Sundararajan Vijayaraghavan",
+                "deviation_reason": "QM accepted on review",
+            },
+        }
+
+    @patch("shree_polymer_legacy_bridge.sync_api.frappe")
+    def test_cavity_no_defaults_to_1_when_missing_from_payload(self, mock_frappe):
+        """The exact staging scenario: payload has no cavity_no anywhere.
+        After _apply_deviation_extras, doc.cavity_no must be 1 and
+        log_error must have been called once for traceability."""
+        doc = MockDoc({
+            "scan_compound": "c_26D27X17",
+            "batch_no":      "C_EH0039/26/04/27/005",
+        })
+        payload = self._deviation_payload(with_cavity=False)
+
+        _apply_deviation_extras(doc, payload)
+
+        self.assertEqual(
+            doc.get("cavity_no"), 1,
+            "cavity_no must default to 1 when missing — Legacy CI rejects None",
+        )
+        # Audit trail: log_error fired exactly once with traceable context
+        mock_frappe.log_error.assert_called_once()
+        log_kwargs = mock_frappe.log_error.call_args.kwargs
+        self.assertIn("cavity_no defaulted", log_kwargs.get("title", ""))
+        self.assertIn("c_26D27X17", log_kwargs.get("message", ""))
+        self.assertIn("1777721078171", log_kwargs.get("message", ""))
+
+    @patch("shree_polymer_legacy_bridge.sync_api.frappe")
+    def test_cavity_no_preserved_when_already_set_on_doc(self, mock_frappe):
+        """If the mapping engine, _apply_compound_header_to_doc, or any
+        other prior step already set cavity_no, the fallback must NOT
+        overwrite it and must NOT log."""
+        doc = MockDoc({
+            "scan_compound": "c_26D27X17",
+            "cavity_no":     4,   # set by header helper from payload
+        })
+        payload = self._deviation_payload(with_cavity=True)
+
+        _apply_deviation_extras(doc, payload)
+
+        self.assertEqual(doc.get("cavity_no"), 4,
+            "cavity_no must be preserved when already populated upstream")
+        mock_frappe.log_error.assert_not_called()
+
+    @patch("shree_polymer_legacy_bridge.sync_api.frappe")
+    def test_log_error_failure_does_not_block_cavity_default(self, mock_frappe):
+        """If frappe.log_error itself raises (e.g. transient DB hiccup),
+        the cavity_no default must still get applied — a logging failure
+        must never block the actual sync."""
+        mock_frappe.log_error.side_effect = RuntimeError("DB hiccup")
+        doc = MockDoc({"scan_compound": "c_26D27X17"})
+        payload = self._deviation_payload(with_cavity=False)
+
+        # Must NOT raise
+        _apply_deviation_extras(doc, payload)
+
+        self.assertEqual(doc.get("cavity_no"), 1,
+            "cavity_no default must apply even when log_error fails")
 
 
 if __name__ == "__main__":
