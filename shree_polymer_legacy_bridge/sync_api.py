@@ -248,6 +248,9 @@ def sync_process_transaction(payload, process_type, reference_id=None):
             populate_cutbit_fields(legacy_doc, payload_data)
         elif process_type == "COMPOUND_DEVIATION":
             populate_compound_deviation_fields(legacy_doc, payload_data)
+        elif process_type == "BULK_CLIP_RELEASE":
+            # Header fields are mapped via the engine; any extra enrichment goes here
+            pass
 
         bridge_log.transformed_data = json.dumps(transformed_data, indent=4, default=str)
         bridge_log.save(ignore_permissions=True)
@@ -273,11 +276,24 @@ def sync_process_transaction(payload, process_type, reference_id=None):
         bridge_log.reference_doctype = legacy_doc.doctype
         bridge_log.reference_name = legacy_doc.name
         
+        # 7. Extract Generated Batch Number (Process-specific)
+        legacy_spp_batch_no = None
+        if process_type == "SHEETING_PROCESS":
+            # Material Transfer in legacy sets stock_entry_ref or stock_entry_reference
+            se_name = legacy_doc.get("stock_entry_ref") or legacy_doc.get("stock_entry_reference")
+            if se_name:
+                legacy_spp_batch_no = frappe.db.get_value(
+                    "Stock Entry Detail",
+                    {"parent": se_name, "is_finished_item": 1},
+                    "spp_batch_number"
+                )
+
         result = {
             "status": "Success",
             "reference_doctype": legacy_doc.doctype,
             "reference_name": legacy_doc.name,
             "stock_entry_reference": legacy_doc.get("stock_entry_reference"),
+            "legacy_spp_batch_no": legacy_spp_batch_no,
             "log_name": bridge_log.name,
             "message": bridge_log.result_message
         }
