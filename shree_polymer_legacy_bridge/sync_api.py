@@ -446,6 +446,28 @@ def find_existing_record(reference_id, payload=None, process_type=None):
                 return frappe._dict({"name": name, "doctype": "Blanking DC Entry"})
         return None
 
+    if process_type == "CUT_BIT_TRANSFER":
+        # Legacy Cut Bit Transfer has no reference_id field.
+        # Idempotency key: scan_clip__bin (barcode of first item) + creation within 10 min.
+        # A legitimate retry always arrives within seconds; the same clip reused legitimately
+        # on a new CBT would be at least minutes/hours later in real operations.
+        if payload:
+            ctx = payload.get("context", payload) if isinstance(payload, dict) else {}
+            items = ctx.get("items", [])
+            first_item = items[0] if items else {}
+            scan_barcode = first_item.get("clip_name") or first_item.get("asset_id", "")
+            if scan_barcode:
+                from frappe.utils import add_to_date, now_datetime
+                ten_min_ago = str(add_to_date(now_datetime(), minutes=-10))
+                name = frappe.db.get_value(
+                    "Cut Bit Transfer",
+                    [["scan_clip__bin", "=", scan_barcode], ["creation", ">", ten_min_ago]],
+                    "name"
+                )
+                if name:
+                    return frappe._dict({"name": name, "doctype": "Cut Bit Transfer"})
+        return None
+
     # Default: MIXING_PROCESS and any other process with reference_id
     if not reference_id:
         return None
