@@ -321,6 +321,8 @@ def sync_process_transaction(payload, process_type, reference_id=None):
             populate_cutbit_fields(legacy_doc, payload_data)
         elif process_type == "COMPOUND_DEVIATION":
             populate_compound_deviation_fields(legacy_doc, payload_data)
+        elif process_type == "BLANKING_DC_ENTRY":
+            populate_blanking_dc_fields(legacy_doc, payload_data)
         elif process_type == "BULK_CLIP_RELEASE":
             # Header fields are mapped via the engine; any extra enrichment goes here
             pass
@@ -1335,3 +1337,92 @@ def populate_compound_deviation_fields(doc, data=None):
     # ── Step 4: Apply Deviation-specific extras (the only thing that ─────────
     #           distinguishes a Deviation from a regular CI on Legacy) ────────
     _apply_deviation_extras(doc, data)
+
+
+def populate_blanking_dc_fields(doc, data=None):
+    """Pre-insert enrichment for a legacy Blanking DC Entry created via Bridge.
+
+    The generic mapping engine sets a few scalar header fields via the seeder
+    mapping, but cannot handle:
+      - bin_code (Link to Asset — needs barcode → Asset resolution on spp15)
+      - child table rows (one row per clip+bin pair)
+      - legacy Item Clip Mapping retirement when clip is fully consumed
+
+    This function clears any partial child rows from the mapping engine and
+    rebuilds them cleanly from the Console payload.
+    """
+    if not data:
+        return
+
+    ctx = data.get("context", data)
+    items = ctx.get("items", [])
+    if not items:
+        frappe.throw("populate_blanking_dc_fields: no items in payload")
+
+    metadata = ctx.get("metadata", {})
+
+    # ── Header fields ──────────────────────────────────────────────────────────
+    doc.employee     = ctx.get("operator_id") or metadata.get("run_as", "")
+    doc.item_to_produce = ctx.get("item_to_produce") or metadata.get("produced_item", "")
+    doc.posting_date = ctx.get("posting_date") or frappe.utils.today()
+
+    # Use first item to populate parent-level clip / batch summary fields
+    first = items[0]
+    doc.sheeting_clip    = first.get("sheeting_clip", "")
+    doc.scan_clip        = first.get("sheeting_clip", "")   # display barcode
+    doc.spp_batch_number = first.get("spp_batch_number", "")
+
+    # ── Child rows — clear engine-generated rows, rebuild from payload ─────────
+    doc.set("items", [])
+
+    for row in items:
+        bin_barcode   = row.get("bin_code", "")   # Console bin_code = barcode_text
+        gross_weight  = flt(row.get("gross_weight", 0))
+        bin_weight    = flt(row.get("bin_weight", 0))
+        net_weight    = flt(row.get("net_weight")) or max(0.0, gross_weight - bin_weight)
+        compound      = row.get("compound") or row.get("item_code", "")
+        spp_batch     = row.get("spp_batch_number", "")
+        clip_name     = row.get("sheeting_clip", "")
+
+        # Resolve barcode → legacy Asset name (blanking bins are Assets in v14)
+        asset_name = None
+        if bin_barcode:
+            asset_name = frappe.db.get_value("Asset", {"barcode_text": bin_barcode}, "name")
+            if not asset_name and frappe.db.exists("Asset", bin_barcode):
+                asset_name = bin_barcode
+
+        doc.append("items", {
+            "scanned_item":      compound,
+            "spp_batch_number":  spp_batch,
+            "bin_code":          asset_name or bin_barcode,  # Link to Asset; fall back to barcode
+            "asset_name":        bin_barcode,                # Data — store raw barcode for reference
+            "bin_weight":        bin_weight,
+            "gross_weight":      gross_weight,
+            "net_weight":        net_weight,
+            "t_item_to_produce": doc.item_to_produce,
+            "sheeting_clip":     clip_name,
+            "mix_barcode":       row.get("mix_barcode", ""),
+        })
+
+        # ── Retire legacy Item Clip Mapping when clip is fully consumed ─────────
+        if clip_name and net_weight > 0:
+            legacy_mapping = frappe.db.get_value(
+                "Item Clip Mapping",
+                {"sheeting_clip": clip_name, "is_retired": 0},
+                ["name", "qty"],
+                as_dict=True,
+            )
+            if legacy_mapping:
+                new_qty = max(0.0, flt(legacy_mapping.qty) - net_weight)
+                update_vals = {"qty": new_qty}
+                if new_qty == 0:
+                    update_vals["is_retired"] = 1
+                frappe.db.set_value("Item Clip Mapping", legacy_mapping.name, update_vals)
+
+    # ── Parent-level bin summary (first bin for single-bin entries) ────────────
+    if doc.items:
+        first_row = doc.items[0]
+        doc.bin_code        = first_row.bin_code
+        doc.bin_weight      = first_row.bin_weight
+        doc.gross_weight_kgs = sum(flt(r.gross_weight) for r in doc.items)
+        doc.net_weight_kgs   = sum(flt(r.net_weight)   for r in doc.items)
