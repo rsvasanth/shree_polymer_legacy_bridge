@@ -3,7 +3,7 @@ Legacy Bridge Seeder
 
 Creates the Legacy Sync Mapping DocType with transformation fields,
 and seeds mappings for MIXING_PROCESS, MASTER_BATCH_MIXING, FINAL_BATCH_MIXING 
-and COMPOUND_INSPECTION.
+and COMPOUND_INSPECTION, and BLANKING_DC_ENTRY.
 
 Run: bench --site [site] execute shree_polymer_legacy_bridge.legacy_bridge_seeder.run
 """
@@ -26,6 +26,7 @@ def run():
     seed_compound_deviation_mapping()
     seed_sheeting_process_mapping()
     seed_cut_bit_transfer_mapping()
+    seed_blanking_dc_entry_mapping()
 
     frappe.db.commit()
     print("✅ Legacy Bridge setup complete!")
@@ -338,6 +339,33 @@ def seed_cut_bit_transfer_mapping():
     else:
         mapping.save(ignore_permissions=True)
     print("  ✅ CUT_BIT_TRANSFER mapping seeded")
+
+
+def seed_blanking_dc_entry_mapping():
+    """Seed BLANKING_DC_ENTRY → Blanking DC Entry mapping.
+
+    Field population is entirely handled by populate_blanking_dc_fields()
+    which is called after the mapping engine runs.  The mapping record only
+    needs to declare the correct legacy_doctype so the bridge routes the doc
+    correctly.  No field_mappings rows are needed here.
+    """
+    process_code = "BLANKING_DC_ENTRY"
+
+    if not frappe.db.exists("Legacy Sync Mapping", process_code):
+        mapping = frappe.new_doc("Legacy Sync Mapping")
+        mapping.name = process_code
+        mapping.console_process_code = process_code
+        mapping.legacy_doctype = "Blanking DC Entry"
+        mapping.is_active = 1
+        mapping.insert(ignore_permissions=True)
+        print(f"  \U0001f195 {process_code} mapping created → Blanking DC Entry")
+    else:
+        mapping = frappe.get_doc("Legacy Sync Mapping", process_code)
+        mapping.legacy_doctype = "Blanking DC Entry"
+        mapping.is_active = 1
+        mapping.set("field_mappings", [])  # populate function handles all fields
+        mapping.save(ignore_permissions=True)
+        print(f"  \u2705 {process_code} mapping updated")
 
 
 if __name__ == "__main__":
