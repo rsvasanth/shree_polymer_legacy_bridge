@@ -430,6 +430,33 @@ def find_existing_record(reference_id, payload=None, process_type=None):
                     return frappe._dict({"name": name, "doctype": "Compound Inspection"})
         return None  # no composite key available → allow insert
 
+    if process_type == "COMPOUND_DEVIATION":
+        # Legacy Compound Inspection (deviation variant) has no reference_id field.
+        # Idempotency key: stock_id (= Ops Stock Entry name) + posting_date.
+        # The Console payload sends the SE name as compound_deviation_data.stock_entry_ref.
+        if payload:
+            ctx = payload.get("context", payload) if isinstance(payload, dict) else {}
+            dev_data = ctx.get("compound_deviation_data") or {}
+            stock_entry_ref = (
+                dev_data.get("stock_entry_ref")
+                or dev_data.get("stock_id")
+                or ctx.get("stock_entry_ref")
+            )
+            posting_date = (
+                dev_data.get("posting_date")
+                or ctx.get("compound_inspection_data", {}).get("posting_date")
+                or frappe.utils.today()
+            )
+            if stock_entry_ref:
+                name = frappe.db.get_value(
+                    "Compound Inspection",
+                    {"stock_id": stock_entry_ref, "posting_date": posting_date},
+                    "name"
+                )
+                if name:
+                    return frappe._dict({"name": name, "doctype": "Compound Inspection"})
+        return None  # no composite key — allow insert
+
     if process_type == "SHEETING_PROCESS":
         if reference_id:
             name = frappe.db.get_value(
