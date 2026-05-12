@@ -326,6 +326,10 @@ def sync_process_transaction(payload, process_type, reference_id=None):
         elif process_type == "BULK_CLIP_RELEASE":
             # Header fields are mapped via the engine; any extra enrichment goes here
             pass
+        elif process_type == "WORK_PLANNING":
+            # Work Planning: reference_id field for idempotency check
+            if not doc.get("reference_id") and reference_id:
+                doc.reference_id = reference_id
 
         bridge_log.transformed_data = json.dumps(transformed_data, indent=4, default=str)
         bridge_log.save(ignore_permissions=True)
@@ -473,6 +477,23 @@ def find_existing_record(reference_id, payload=None, process_type=None):
             )
             if name:
                 return frappe._dict({"name": name, "doctype": "Blanking DC Entry"})
+        return None
+
+    if process_type == "WORK_PLANNING":
+        # Legacy Work Planning uses date + shift_series as idempotency key
+        # (same uniqueness constraint as validate_shift_mould() on legacy side)
+        if payload:
+            ctx = payload.get("context", payload) if isinstance(payload, dict) else {}
+            wp_date = ctx.get("date")
+            shift_series = ctx.get("shift_series")
+            if wp_date and shift_series:
+                name = frappe.db.get_value(
+                    "Work Planning",
+                    {"date": wp_date, "shift_series": shift_series},
+                    "name"
+                )
+                if name:
+                    return frappe._dict({"name": name, "doctype": "Work Planning"})
         return None
 
     if process_type == "CUT_BIT_TRANSFER":

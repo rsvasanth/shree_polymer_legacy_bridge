@@ -2,8 +2,8 @@
 Legacy Bridge Seeder
 
 Creates the Legacy Sync Mapping DocType with transformation fields,
-and seeds mappings for MIXING_PROCESS, MASTER_BATCH_MIXING, FINAL_BATCH_MIXING 
-and COMPOUND_INSPECTION, and BLANKING_DC_ENTRY.
+and seeds mappings for MIXING_PROCESS, MASTER_BATCH_MIXING, FINAL_BATCH_MIXING
+and COMPOUND_INSPECTION, COMPOUND_DEVIATION, BLANKING_DC_ENTRY, and WORK_PLANNING.
 
 Run: bench --site [site] execute shree_polymer_legacy_bridge.legacy_bridge_seeder.run
 """
@@ -27,6 +27,7 @@ def run():
     seed_sheeting_process_mapping()
     seed_cut_bit_transfer_mapping()
     seed_blanking_dc_entry_mapping()
+    seed_work_planning_mapping()
 
     frappe.db.commit()
     print("✅ Legacy Bridge setup complete!")
@@ -35,16 +36,16 @@ def run():
 def create_transformation_fields():
     """Add value_map, condition, transform fields to mapping child table."""
     from frappe.custom.doctype.custom_field.custom_field import create_custom_field
-    
+
     fields = [
-        ("Legacy Sync Mapping Field", "value_map", "Code", 
+        ("Legacy Sync Mapping Field", "value_map", "Code",
          "JSON: {'old_value': 'new_value'} for value transformations"),
-        ("Legacy Sync Mapping Field", "condition", "Small Text", 
+        ("Legacy Sync Mapping Field", "condition", "Small Text",
          "Python expression to evaluate (context available)"),
-        ("Legacy Sync Mapping Field", "transform", "Code", 
+        ("Legacy Sync Mapping Field", "transform", "Code",
          "Python code to compute value, use 'context' dict"),
     ]
-    
+
     for parent, fieldname, fieldtype, description in fields:
         if not frappe.db.exists("Custom Field", f"{parent}-{fieldname}"):
             create_custom_field(parent, {
@@ -60,7 +61,7 @@ def create_transformation_fields():
 
 def seed_mixing_process_mapping(process_code="MIXING_PROCESS"):
     """Seed MIXING_PROCESS/MASTER_BATCH_MIXING/FINAL_BATCH_MIXING → Delivery Challan Receipt mapping."""
-    
+
     if not frappe.db.exists("Legacy Sync Mapping", process_code):
         mapping = frappe.get_doc({
             "doctype": "Legacy Sync Mapping",
@@ -73,7 +74,7 @@ def seed_mixing_process_mapping(process_code="MIXING_PROCESS"):
     else:
         mapping = frappe.get_doc("Legacy Sync Mapping", process_code)
         mapping.set("field_mappings", [])
-    
+
     # Header field mappings
     header_mappings = [
         {"console_field": "reference_id", "legacy_field": "reference_id"},
@@ -83,15 +84,15 @@ def seed_mixing_process_mapping(process_code="MIXING_PROCESS"):
         {"console_field": "config.source_warehouse", "legacy_field": "source_warehouse"},
 
         # inward_material_type: Use metadata.item_group directly to avoid "Master Batch Mixing" rejected value
-        {"console_field": "metadata.item_group", "legacy_field": "inward_material_type", 
+        {"console_field": "metadata.item_group", "legacy_field": "inward_material_type",
          "default_value": "Compound"},
     ]
-    
+
     # Child table mappings
     child_mappings = [
         {"console_field": "stock_entry_data.consumption_items.item_code", "legacy_field": "item_code",
          "is_child_table": 1, "child_table_fieldname": "dc_items"},
-         
+
         # scan_barcode: use mix_barcode; fall back to batch_no when mix_barcode is absent
         # (e.g. MB items received from Ops inventory without a physical SPP barcode scan)
         {"console_field": "stock_entry_data.consumption_items.mix_barcode", "legacy_field": "scan_barcode",
@@ -111,10 +112,10 @@ def seed_mixing_process_mapping(process_code="MIXING_PROCESS"):
         {"console_field": None, "legacy_field": "dc_no", "default_value": "",
          "is_child_table": 1, "child_table_fieldname": "dc_items"},
     ]
-    
+
     for m in header_mappings + child_mappings:
         mapping.append("field_mappings", m)
-    
+
     if locals().get("is_new_mixing"):
         mapping.insert(ignore_permissions=True)
     else:
@@ -124,7 +125,7 @@ def seed_mixing_process_mapping(process_code="MIXING_PROCESS"):
 
 def seed_compound_inspection_mapping():
     """Seed COMPOUND_INSPECTION → Compound Inspection mapping with transformations."""
-    
+
     if not frappe.db.exists("Legacy Sync Mapping", "COMPOUND_INSPECTION"):
         mapping = frappe.get_doc({
             "doctype": "Legacy Sync Mapping",
@@ -137,12 +138,12 @@ def seed_compound_inspection_mapping():
     else:
         mapping = frappe.get_doc("Legacy Sync Mapping", "COMPOUND_INSPECTION")
         mapping.set("field_mappings", [])
-    
+
     # Warehouse transformation: Console warehouse → Legacy warehouse
     warehouse_map = json.dumps({
         "Compound Inspection - SPP INDIA": "U3-Store - SPP INDIA"
     })
-    
+
     # Header field mappings
     header_mappings = [
         {"console_field": "compound_inspection_data.scan_compound", "legacy_field": "scan_compound"},
@@ -161,30 +162,30 @@ def seed_compound_inspection_mapping():
          "value_map": warehouse_map},
         {"console_field": "compound_inspection_data.scan_approver", "legacy_field": "scan_approver"},
     ]
-    
+
     # QC readings - observed values, OOR flags, AND spec ranges (min/max required by legacy CI validation)
     qc_mappings = [
         {"console_field": "compound_inspection_data.hardness_observed", "legacy_field": "hardness_observed"},
         {"console_field": "compound_inspection_data.no_enough_hardness", "legacy_field": "no_enough_hardness"},
         {"console_field": "compound_inspection_data.min_hardness",       "legacy_field": "min_hardness"},
         {"console_field": "compound_inspection_data.max_hardness",       "legacy_field": "max_hardness"},
-        
+
         {"console_field": "compound_inspection_data.sg_observed",        "legacy_field": "sg_observed"},
         {"console_field": "compound_inspection_data.no_enough_sg",       "legacy_field": "no_enough_sg"},
         {"console_field": "compound_inspection_data.sg_min",             "legacy_field": "sg_min"},
         {"console_field": "compound_inspection_data.sg_max",             "legacy_field": "sg_max"},
-        
+
         {"console_field": "compound_inspection_data.ts2_observed",       "legacy_field": "ts2_observed"},
         {"console_field": "compound_inspection_data.no_enough_ts2",      "legacy_field": "no_enough_ts2"},
         {"console_field": "compound_inspection_data.ts2_min",            "legacy_field": "ts2_min"},
         {"console_field": "compound_inspection_data.ts2_max",            "legacy_field": "ts2_max"},
-        
+
         {"console_field": "compound_inspection_data.tc_90_observed",     "legacy_field": "tc_90_observed"},
         {"console_field": "compound_inspection_data.no_enough_tc90",     "legacy_field": "no_enough_tc90"},
         {"console_field": "compound_inspection_data.tc_90_min",          "legacy_field": "tc_90_min"},
         {"console_field": "compound_inspection_data.tc_90_max",          "legacy_field": "tc_90_max"},
     ]
-    
+
     # Quality approver (only when Accepted)
     approver_mappings = [
         {"console_field": "compound_inspection_data.status", "legacy_field": "quality_approver_readings",
@@ -192,16 +193,16 @@ def seed_compound_inspection_mapping():
         {"console_field": "compound_inspection_data.quality_approver_id", "legacy_field": "scan_quality_approver",
          "condition": "compound_inspection_data.get('status') == 'Accepted'"},
     ]
-    
+
     for m in header_mappings + qc_mappings + approver_mappings:
         mapping.append("field_mappings", m)
-    
+
     if locals().get("is_new_compound"):
         mapping.insert(ignore_permissions=True)
     else:
         mapping.save(ignore_permissions=True)
     print("  ✅ COMPOUND_INSPECTION mapping seeded")
-    
+
 
 def seed_compound_deviation_mapping():
     """Seed COMPOUND_DEVIATION → Compound Inspection mapping on the Bridge site.
@@ -241,7 +242,7 @@ def seed_compound_deviation_mapping():
 def seed_sheeting_process_mapping():
     """Seed SHEETING_PROCESS → Material Transfer mapping."""
     process_code = "SHEETING_PROCESS"
-    
+
     if not frappe.db.exists("Legacy Sync Mapping", process_code):
         mapping = frappe.get_doc({
             "doctype": "Legacy Sync Mapping",
@@ -255,12 +256,12 @@ def seed_sheeting_process_mapping():
         mapping = frappe.get_doc("Legacy Sync Mapping", process_code)
         mapping.set("field_mappings", [])
         is_new = False
-    
+
     # Header field mappings
     mappings = [
         {"console_field": "operator", "legacy_field": "employee"},
         {"console_field": "stock_entry_data.posting_date", "legacy_field": "transfer_date"},
-        {"console_field": None, "legacy_field": "material_transfer_type", 
+        {"console_field": None, "legacy_field": "material_transfer_type",
          "default_value": "Transfer Compound to Sheeting Warehouse"},
         {"console_field": "config.legacy_source_warehouse", "legacy_field": "source_warehouse",
          "value_map": json.dumps({"Compound - SPP": "U3-Store - SPP INDIA"}),
@@ -282,10 +283,10 @@ def seed_sheeting_process_mapping():
         {"console_field": "sheeting_clip.sheeting_clip", "legacy_field": "sheeting_clip",
          "is_child_table": 1, "child_table_fieldname": "sheeting_clip"},
     ]
-    
+
     for m in mappings:
         mapping.append("field_mappings", m)
-    
+
     if is_new:
         mapping.insert(ignore_permissions=True)
     else:
@@ -296,7 +297,7 @@ def seed_sheeting_process_mapping():
 def seed_cut_bit_transfer_mapping():
     """Seed CUT_BIT_TRANSFER → Cut Bit Transfer mapping."""
     process_code = "CUT_BIT_TRANSFER"
-    
+
     if not frappe.db.exists("Legacy Sync Mapping", process_code):
         mapping = frappe.get_doc({
             "doctype": "Legacy Sync Mapping",
@@ -310,14 +311,14 @@ def seed_cut_bit_transfer_mapping():
         mapping = frappe.get_doc("Legacy Sync Mapping", process_code)
         mapping.set("field_mappings", [])
         is_new = False
-    
+
     # Header mappings
     mappings = [
         {"console_field": "reference_id", "legacy_field": "stock_entry_reference"},
         {"console_field": "operator", "legacy_field": "employee"},
         {"console_field": "cut_bit_item", "legacy_field": "cut_bit_item"},
         {"console_field": None, "legacy_field": "transfer_from", "default_value": "Blanking"},
-        
+
         # Child Table: items
         {"console_field": "items.item_code", "legacy_field": "item_code",
          "is_child_table": 1, "child_table_fieldname": "items"},
@@ -330,10 +331,10 @@ def seed_cut_bit_transfer_mapping():
         {"console_field": "items.clip_name", "legacy_field": "scan_barcode",
          "is_child_table": 1, "child_table_fieldname": "items"},
     ]
-    
+
     for m in mappings:
         mapping.append("field_mappings", m)
-    
+
     if is_new:
         mapping.insert(ignore_permissions=True)
     else:
@@ -358,14 +359,75 @@ def seed_blanking_dc_entry_mapping():
         mapping.legacy_doctype = "Blanking DC Entry"
         mapping.is_active = 1
         mapping.insert(ignore_permissions=True)
-        print(f"  \U0001f195 {process_code} mapping created → Blanking DC Entry")
+        print(f"  ✅ {process_code} mapping created → Blanking DC Entry")
     else:
         mapping = frappe.get_doc("Legacy Sync Mapping", process_code)
         mapping.legacy_doctype = "Blanking DC Entry"
         mapping.is_active = 1
         mapping.set("field_mappings", [])  # populate function handles all fields
         mapping.save(ignore_permissions=True)
-        print(f"  \u2705 {process_code} mapping updated")
+        print(f"  ✅ {process_code} mapping updated")
+
+
+def seed_work_planning_mapping():
+    """Seed WORK_PLANNING → Work Planning (legacy doctype on spp15.local).
+
+    Work Planning is submitted on Console (creating WO + JC on Ops).
+    The bridge creates a mirror Work Planning record on the Legacy site for
+    audit trail and historical consolidation.
+
+    Key points:
+    - Legacy Work Planning uses date + shift_series as idempotency key
+      (validated via validate_shift_mould() on the legacy side)
+    - Items child table maps Console Work Plan Items → Legacy Work Plan Items
+    - job_card_wo, is_add_on on Console have no equivalent on Legacy
+      (Legacy WP tracks job cards differently via its own child table)
+    - The Legacy site does NOT create Work Orders or Job Cards — that
+      happens on the Ops site. Legacy WP is a consolidated record.
+    """
+    process_code = "WORK_PLANNING"
+
+    if not frappe.db.exists("Legacy Sync Mapping", process_code):
+        mapping = frappe.new_doc("Legacy Sync Mapping")
+        mapping.name = process_code
+        mapping.console_process_code = process_code
+        mapping.legacy_doctype = "Work Planning"
+        mapping.is_active = 1
+    else:
+        mapping = frappe.get_doc("Legacy Sync Mapping", process_code)
+        mapping.legacy_doctype = "Work Planning"
+        mapping.is_active = 1
+        mapping.set("field_mappings", [])
+
+    # Header field mappings — Console fields → Legacy Work Planning fields
+    header_mappings = [
+        {"console_field": "date",              "legacy_field": "date"},
+        {"console_field": "shift_type",         "legacy_field": "shift_type"},
+        {"console_field": "shift_series",       "legacy_field": "shift_series"},
+        {"console_field": "shift_time",         "legacy_field": "shift_time"},
+        {"console_field": "scan_supervisor",    "legacy_field": "scan_supervisor"},
+        {"console_field": "supervisor_id",      "legacy_field": "supervisor_id"},
+        {"console_field": "supervisor_name",    "legacy_field": "supervisor_name"},
+    ]
+
+    # Child table: Console Work Plan Items → Legacy Work Plan Items
+    # Legacy Work Plan Item has: item, work_station, mould, bom, job_card, lot_number
+    child_mappings = [
+        {"console_field": "items.item",          "legacy_field": "item",
+         "is_child_table": 1, "child_table_fieldname": "items"},
+        {"console_field": "items.work_station",   "legacy_field": "work_station",
+         "is_child_table": 1, "child_table_fieldname": "items"},
+        {"console_field": "items.mould",          "legacy_field": "mould",
+         "is_child_table": 1, "child_table_fieldname": "items"},
+        {"console_field": "items.bom",            "legacy_field": "bom",
+         "is_child_table": 1, "child_table_fieldname": "items"},
+    ]
+
+    for m in header_mappings + child_mappings:
+        mapping.append("field_mappings", m)
+
+    mapping.save(ignore_permissions=True)
+    print(f"  ✅ {process_code} mapping seeded → Work Planning")
 
 
 if __name__ == "__main__":
