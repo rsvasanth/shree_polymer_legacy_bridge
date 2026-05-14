@@ -328,8 +328,8 @@ def sync_process_transaction(payload, process_type, reference_id=None):
             pass
         elif process_type == "WORK_PLANNING":
             # Work Planning: reference_id field for idempotency check
-            if not doc.get("reference_id") and reference_id:
-                doc.reference_id = reference_id
+            if not legacy_doc.get("reference_id") and reference_id:
+                legacy_doc.reference_id = reference_id
 
         bridge_log.transformed_data = json.dumps(transformed_data, indent=4, default=str)
         bridge_log.save(ignore_permissions=True)
