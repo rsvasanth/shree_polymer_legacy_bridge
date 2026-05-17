@@ -327,15 +327,20 @@ def sync_process_transaction(payload, process_type, reference_id=None):
             # Header fields are mapped via the engine; any extra enrichment goes here
             pass
         elif process_type == "WORK_PLANNING":
-            # Work Planning: reference_id field for idempotency check
-            if not legacy_doc.get("reference_id") and reference_id:
-                legacy_doc.reference_id = reference_id
-
+            populate_work_planning_fields(legacy_doc, payload_data)
+        
         bridge_log.transformed_data = json.dumps(transformed_data, indent=4, default=str)
         bridge_log.save(ignore_permissions=True)
 
         # 4. Insert and Submit
         legacy_doc.insert(ignore_permissions=True)
+        
+        # Trigger Legacy-specific logic (Work Order/Job Card/Serial No)
+        # We do this here because we cannot modify the legacy app itself
+        if process_type == "WORK_PLANNING":
+            legacy_doc.run_method("on_submit_value")
+            legacy_doc.reload()
+            
         legacy_doc.submit()
 
         # 5. Post-Submit Validation
@@ -1474,3 +1479,42 @@ def populate_blanking_dc_fields(doc, data=None):
         doc.bin_weight      = first_row.bin_weight
         doc.gross_weight_kgs = sum(flt(r.gross_weight) for r in doc.items)
         doc.net_weight_kgs   = sum(flt(r.net_weight)   for r in doc.items)
+
+
+def populate_work_planning_fields(doc, data):
+    """
+    Enriches Legacy Work Planning document from Console payload.
+    Ensures Lot Numbers and Reference IDs are correctly mapped.
+    """
+    if not data:
+        return
+
+    ctx = data.get("context", data)
+    items = ctx.get("items", [])
+    
+    # Header fields
+    doc.date = ctx.get("date")
+    doc.shift_type = ctx.get("shift_type")
+    doc.shift_series = ctx.get("shift_series")
+    doc.shift_time = ctx.get("shift_time")
+    doc.scan_supervisor = ctx.get("scan_supervisor")
+    doc.reference_id = ctx.get("reference_id") or ctx.get("metadata", {}).get("reference_id")
+    
+    # Child rows
+    doc.set("items", [])
+    for row in items:
+        # Resolve mould value to legacy Asset Name to pass Link Validation
+        mould_val = row.get("mould")
+        if mould_val:
+            mould_asset = frappe.db.get_value("Asset", {"item_code": mould_val}, "name") or mould_val
+        else:
+            mould_asset = mould_val
+
+        doc.append("items", {
+            "item": row.get("item"),
+            "work_station": row.get("work_station"),
+            "mould": mould_asset,
+            "bom": row.get("bom"),
+            "lot_number": row.get("lot_number"),
+            "ops_job_card": row.get("job_card")
+        })
