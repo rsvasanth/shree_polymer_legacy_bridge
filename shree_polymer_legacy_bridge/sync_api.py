@@ -49,6 +49,36 @@ def _compute_transform(transform_code, value, context):
         return value
 
 @frappe.whitelist()
+def get_item_target_and_actual_weight(item_code, shift_time):
+    """
+    Given an item and legacy shift time, returns the target_qty
+    and the calculated actual_weight based on SPP Settings target multiplier.
+    """
+    from frappe.utils import flt
+    
+    # 1. Fetch SPP Settings target_qty (multiplier)
+    multiplier = flt(frappe.db.get_single_value("SPP Settings", "target_qty"), 3) or 3.0
+    
+    # 2. Fetch Work Plan Item Target target_qty
+    target_qty = 0.0
+    if frappe.db.exists("DocType", "Work Plan Item Target"):
+        target_val = frappe.db.get_value(
+            "Work Plan Item Target",
+            {"item": item_code, "shift_type": shift_time},
+            "target_qty"
+        )
+        if target_val:
+            target_qty = flt(target_val, 3)
+            
+    actual_weight = target_qty * multiplier
+    
+    return {
+        "target_qty": target_qty,
+        "multiplier": multiplier,
+        "actual_weight": actual_weight
+    }
+
+@frappe.whitelist()
 def validate_cut_bit_asset(barcode):
     """
     Validates an asset barcode (Clip or Bin) on the legacy system.
@@ -1518,3 +1548,13 @@ def populate_work_planning_fields(doc, data):
             "lot_number": row.get("lot_number"),
             "ops_job_card": row.get("job_card")
         })
+
+@frappe.whitelist()
+def get_item_default_bom(item_code):
+    """
+    Get the default BOM of an item from the legacy database.
+    """
+    if not item_code:
+        return {}
+    default_bom = frappe.db.get_value("Item", item_code, "default_bom")
+    return {"default_bom": default_bom}
