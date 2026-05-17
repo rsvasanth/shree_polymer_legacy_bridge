@@ -1549,12 +1549,3 @@ def populate_work_planning_fields(doc, data):
             "ops_job_card": row.get("job_card")
         })
 
-@frappe.whitelist()
-def get_item_default_bom(item_code):
-    """
-    Get the default BOM of an item from the legacy database.
-    """
-    if not item_code:
-        return {}
-    default_bom = frappe.db.get_value("Item", item_code, "default_bom")
-    return {"default_bom": default_bom}
