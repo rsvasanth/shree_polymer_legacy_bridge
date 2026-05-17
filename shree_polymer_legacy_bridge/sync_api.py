@@ -53,6 +53,7 @@ def get_item_target_and_actual_weight(item_code, shift_time):
     """
     Given an item and legacy shift time, returns the target_qty
     and the calculated actual_weight based on SPP Settings target multiplier.
+    Supports intelligent prefix fallbacks (e.g. t.T3411 vs T3411) and shift time format normalization.
     """
     from frappe.utils import flt
     
@@ -61,12 +62,56 @@ def get_item_target_and_actual_weight(item_code, shift_time):
     
     # 2. Fetch Work Plan Item Target target_qty
     target_qty = 0.0
+    
+    # Normalize shift_time candidates
+    shift_candidates = [shift_time]
+    if shift_time and ":" in shift_time:
+        parts = shift_time.split(":")
+        if len(parts) == 3:
+            hr, mn, sc = parts
+            if hr.startswith("0") and len(hr) > 1:
+                shift_candidates.append(f"{hr[1:]}:{mn}:{sc}")
+            elif not hr.startswith("0") and len(hr) == 1:
+                shift_candidates.append(f"0{hr}:{mn}:{sc}")
+
     if frappe.db.exists("DocType", "Work Plan Item Target"):
-        target_val = frappe.db.get_value(
-            "Work Plan Item Target",
-            {"item": item_code, "shift_type": shift_time},
-            "target_qty"
-        )
+        target_val = None
+        for shift_cand in shift_candidates:
+            # Try exact match first
+            target_val = frappe.db.get_value(
+                "Work Plan Item Target",
+                {"item": item_code, "shift_type": shift_cand},
+                "target_qty"
+            )
+            
+            # Fallback 1: Try with 't.' prefix (e.g. t.T3411)
+            if not target_val and not item_code.startswith("t."):
+                target_val = frappe.db.get_value(
+                    "Work Plan Item Target",
+                    {"item": f"t.{item_code}", "shift_type": shift_cand},
+                    "target_qty"
+                )
+                
+            # Fallback 2: Try with 'dev.' prefix (e.g. dev.T3411)
+            if not target_val and not item_code.startswith("dev."):
+                target_val = frappe.db.get_value(
+                    "Work Plan Item Target",
+                    {"item": f"dev.{item_code}", "shift_type": shift_cand},
+                    "target_qty"
+                )
+                
+            # Fallback 3: Try stripping prefix if any (e.g. t.T3411 -> T3411)
+            if not target_val and "." in item_code:
+                stripped = item_code.split(".", 1)[1]
+                target_val = frappe.db.get_value(
+                    "Work Plan Item Target",
+                    {"item": stripped, "shift_type": shift_cand},
+                    "target_qty"
+                )
+            
+            if target_val:
+                break
+                
         if target_val:
             target_qty = flt(target_val, 3)
             
