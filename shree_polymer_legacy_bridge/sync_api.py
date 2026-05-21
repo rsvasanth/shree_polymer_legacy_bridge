@@ -196,6 +196,65 @@ def validate_cut_bit_asset(barcode):
     except Exception as e:
         return {"status": "Failed", "message": str(e)}
 
+def run_operational_verification(doc, process_type):
+    errors = []
+    
+    # 1. Verify Stock Entry Link
+    stock_fields = ["stock_entry_reference", "stock_entry_ref", "stock_id"]
+    has_se_field = False
+    se_name = None
+    for field in stock_fields:
+        # Check if the doctype has this field in its schema
+        if doc.meta.has_field(field):
+            has_se_field = True
+            se_val = getattr(doc, field, None)
+            if se_val:
+                se_name = se_val
+                break
+                
+    if has_se_field:
+        if not se_name:
+            errors.append("No Stock Entry reference was generated during submission.")
+        else:
+            # Check if there are multiple comma-separated references (e.g. in some DCRs)
+            se_names = [s.strip() for s in str(se_name).split(",") if s.strip()]
+            if not se_names:
+                errors.append("Stock Entry reference field is empty.")
+            for name in se_names:
+                se_status = frappe.db.get_value("Stock Entry", name, "docstatus")
+                if se_status is None:
+                    errors.append(f"Linked Stock Entry '{name}' does not exist.")
+                elif se_status != 1:
+                    errors.append(f"Linked Stock Entry '{name}' is not submitted (docstatus={se_status}).")
+
+    # 2. Verify Quality Inspection Link
+    qc_fields = ["qc_inspection_ref", "qc_inspection_reference", "quality_inspection"]
+    has_qc_field = False
+    qc_name = None
+    for field in qc_fields:
+        if doc.meta.has_field(field):
+            has_qc_field = True
+            qc_val = getattr(doc, field, None)
+            if qc_val:
+                qc_name = qc_val
+                break
+                
+    if has_qc_field:
+        if not qc_name:
+            errors.append("No Quality Inspection reference was generated during submission.")
+        else:
+            qc_names = [q.strip() for q in str(qc_name).split(",") if q.strip()]
+            if not qc_names:
+                errors.append("Quality Inspection reference field is empty.")
+            for name in qc_names:
+                qc_status = frappe.db.get_value("Quality Inspection", name, "docstatus")
+                if qc_status is None:
+                    errors.append(f"Linked Quality Inspection '{name}' does not exist.")
+                elif qc_status != 1:
+                    errors.append(f"Linked Quality Inspection '{name}' is not submitted (docstatus={qc_status}).")
+
+    return errors
+
 @frappe.whitelist()
 def sync_process_transaction(payload, process_type, reference_id=None):
     """
@@ -418,24 +477,32 @@ def sync_process_transaction(payload, process_type, reference_id=None):
             
         legacy_doc.submit()
 
-        # 5. Post-Submit Validation
+        # 5. Post-Submit Active Operational Verification
         legacy_doc.reload()
-        warnings = []
-        if hasattr(legacy_doc, 'stock_entry_reference') and not legacy_doc.stock_entry_reference:
-            warnings.append("No Stock Entry was created during submission")
+        verification_errors = run_operational_verification(legacy_doc, process_type)
 
-        # 6. Success Logging
-        if warnings:
-            bridge_log.status = "Success"
-            bridge_log.result_message = _("Created {0} with WARNINGS: {1}").format(legacy_doc.doctype, "; ".join(warnings))
-        else:
-            bridge_log.status = "Success"
-            bridge_log.result_message = _("Successfully created legacy {0}").format(legacy_doc.doctype)
-        
+        # 6. Operational Validation Check
+        if verification_errors:
+            bridge_log.status = "Failed"
+            bridge_log.result_message = _("Operational validation failed: {0}").format("; ".join(verification_errors))
+            bridge_log.reference_doctype = legacy_doc.doctype
+            bridge_log.reference_name = legacy_doc.name
+            bridge_log.save(ignore_permissions=True)
+            frappe.db.commit()
+            return {
+                "status": "Failed",
+                "message": bridge_log.result_message,
+                "log_name": bridge_log.name,
+                "verification_errors": verification_errors
+            }
+
+        # 7. Success Logging
+        bridge_log.status = "Success"
+        bridge_log.result_message = _("Successfully created legacy {0}").format(legacy_doc.doctype)
         bridge_log.reference_doctype = legacy_doc.doctype
         bridge_log.reference_name = legacy_doc.name
         
-        # 7. Extract Generated Batch Number (Process-specific)
+        # 8. Extract Generated Batch Number (Process-specific)
         legacy_spp_batch_no = None
         if process_type == "SHEETING_PROCESS":
             # Material Transfer in legacy sets stock_entry_ref or stock_entry_reference
@@ -456,8 +523,6 @@ def sync_process_transaction(payload, process_type, reference_id=None):
             "log_name": bridge_log.name,
             "message": bridge_log.result_message
         }
-        if warnings:
-            result["warnings"] = warnings
         return result
 
     except Exception as e:
