@@ -2,6 +2,7 @@ import frappe
 import json
 import time
 from frappe import _
+from frappe.utils import flt
 
 # Warehouse mapping for transformation
 WAREHOUSE_MAP = {
@@ -1658,4 +1659,3 @@ def populate_work_planning_fields(doc, data):
             "lot_number": row.get("lot_number"),
             "ops_job_card": row.get("job_card")
         })
-
