@@ -1647,7 +1647,11 @@ def populate_work_planning_fields(doc, data):
         # Resolve mould value to legacy Asset Name to pass Link Validation
         mould_val = row.get("mould")
         if mould_val:
-            mould_asset = frappe.db.get_value("Asset", {"item_code": mould_val}, "name") or mould_val
+            mould_ref = frappe.db.get_value("Mould Specification", mould_val, "mould_ref")
+            if mould_ref:
+                mould_asset = mould_ref
+            else:
+                mould_asset = frappe.db.get_value("Asset", {"item_code": mould_val}, "name") or mould_val
         else:
             mould_asset = mould_val
 
