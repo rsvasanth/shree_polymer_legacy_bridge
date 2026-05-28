@@ -1260,22 +1260,49 @@ def bulk_release_clips(barcodes):
 def populate_sheeting_fields(doc, data=None):
     """
     Ensures critical fields are populated on the legacy Material Transfer for Sheeting.
+
+    Gap fixes applied here:
+    GAP-1: Use the persisted mix_barcode from payload items[] directly; only fall back
+           to reconstruction (item_code + "_" + batch.rsplit("-",1)[0]) when the field
+           is absent.  This prevents the bridge from computing the wrong key when the
+           batch already carries a sheeting suffix (e.g. "C_26D28X6-1").
+    GAP-3: Compute cutbit_qty from Item.cut_bit_percentage when the doc arrives
+           without it already set, mirroring the legacy MaterialTransfer.validate() logic.
     """
     if not doc.material_transfer_type:
         doc.material_transfer_type = "Transfer Compound to Sheeting Warehouse"
-    
+
     if not doc.source_warehouse:
         doc.source_warehouse = "U3-Store - SPP INDIA"
-        
+
     if not doc.target_warehouse:
         doc.target_warehouse = "Sheeting Warehouse - SPP INDIA"
-        
-    # Legacy requires cutbit_qty to be set on the parent
-    # It also requires is_cut_bit_item flag on the batches
-    # If the payload came from Ops, it might not have is_cut_bit_item explicitly.
+
+    # GAP-1: Reconcile mix_barcode on each batch row.
+    # The payload arrives with mix_barcode already correct (item_code + "_" + original_batch)
+    # from the Console normaliser fix. If for any reason it is absent, reconstruct it.
+    payload_items = {
+        it.get("spp_batch_number"): it.get("mix_barcode")
+        for it in ((data or {}).get("items") or [])
+        if it.get("spp_batch_number") and it.get("mix_barcode")
+    }
+
     if hasattr(doc, "batches"):
-        cutbit_total = 0
+        cutbit_total = 0.0
+        fresh_item_code = None
+        fresh_qty = 0.0
+
         for row in doc.batches:
+            # Reconcile mix_barcode: use payload value first, then reconstruct
+            if not getattr(row, "mix_barcode", None):
+                persisted = payload_items.get(row.spp_batch_no or "")
+                if persisted:
+                    row.mix_barcode = persisted
+                elif row.spp_batch_no:
+                    parts = (row.spp_batch_no or "").rsplit("-", 1)
+                    original = parts[0] if len(parts) == 2 and parts[1].isdigit() else row.spp_batch_no
+                    row.mix_barcode = f"{row.item_code}_{original}" if original else row.spp_batch_no
+
             if row.batch_no and "Cutbit_" in row.batch_no:
                 row.is_cut_bit_item = 1
                 cutbit_total += (row.qty or 0)
@@ -1283,9 +1310,23 @@ def populate_sheeting_fields(doc, data=None):
                 cutbit_total += (row.qty or 0)
             else:
                 row.is_cut_bit_item = 0
-                
-        if cutbit_total > 0 and not doc.get("cutbit_qty"):
-            doc.cutbit_qty = cutbit_total
+                fresh_item_code = row.item_code
+                fresh_qty = flt(row.qty or 0)
+
+        # GAP-3: Compute cutbit_qty from Item.cut_bit_percentage when not already set,
+        # mirroring MaterialTransfer.validate() in the legacy app.
+        if not doc.get("cutbit_qty"):
+            if cutbit_total > 0:
+                doc.cutbit_qty = cutbit_total
+            elif fresh_item_code and fresh_qty > 0:
+                try:
+                    cut_pct = frappe.db.get_value("Item", fresh_item_code, "cut_bit_percentage") or 0
+                    if cut_pct:
+                        doc.cutbit_qty = flt(fresh_qty * cut_pct / 100, 3)
+                except Exception:
+                    pass  # Non-critical; legacy will recalculate on validate()
+
+
 
 def populate_cutbit_fields(doc, data=None):
     """
