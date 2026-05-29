@@ -1,0 +1,147 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "creation": "2026-05-29 16:30:00.000000",
+ "doctype": "DocType",
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "field_order": [
+  "rule_id",
+  "linked_doctype",
+  "column_break_1",
+  "linkage_field",
+  "linkage_source",
+  "filters_section",
+  "filters",
+  "condition",
+  "count_section",
+  "min_count",
+  "column_break_2",
+  "max_count",
+  "policy_section",
+  "on_missing",
+  "column_break_3",
+  "is_active",
+  "description"
+ ],
+ "fields": [
+  {
+   "fieldname": "rule_id",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Rule ID",
+   "reqd": 1,
+   "description": "Stable identifier, e.g. 'wo_per_item' or 'asset_moved'."
+  },
+  {
+   "fieldname": "linked_doctype",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Linked DocType",
+   "reqd": 1,
+   "description": "Name of the legacy DocType to check (e.g. 'Work Order', 'Item Bin Mapping'). Stored as Data not Link so contracts seed cleanly before legacy doctypes exist."
+  },
+  {
+   "fieldname": "column_break_1",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "linkage_field",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Linkage Field",
+   "reqd": 1,
+   "description": "Field on the Linked DocType that points back to the parent (e.g. 'blanking_dc_no', 'name', 'work_order')."
+  },
+  {
+   "fieldname": "linkage_source",
+   "fieldtype": "Data",
+   "label": "Linkage Source",
+   "reqd": 1,
+   "description": "Dot-path on incoming payload context that produces the value(s) to match on Linkage Field. Examples: 'name', 'items.bin_code', 'metadata.reference_name'."
+  },
+  {
+   "fieldname": "filters_section",
+   "fieldtype": "Section Break",
+   "label": "Filters and Conditions"
+  },
+  {
+   "fieldname": "filters",
+   "fieldtype": "JSON",
+   "label": "Filters",
+   "description": "Additional WHERE filters as a JSON dict, e.g. {\"docstatus\":1, \"stock_entry_type\":\"Manufacture\"}."
+  },
+  {
+   "fieldname": "condition",
+   "fieldtype": "Small Text",
+   "label": "Condition",
+   "description": "Optional safe_eval expression against payload context. Rule applies only when this evaluates truthy. Empty = always applies."
+  },
+  {
+   "fieldname": "count_section",
+   "fieldtype": "Section Break",
+   "label": "Cardinality"
+  },
+  {
+   "default": "1",
+   "fieldname": "min_count",
+   "fieldtype": "Int",
+   "label": "Minimum Count",
+   "description": "Minimum number of matching records required per resolved Linkage Source value. Default 1."
+  },
+  {
+   "fieldname": "column_break_2",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "max_count",
+   "fieldtype": "Int",
+   "label": "Maximum Count",
+   "description": "Maximum allowed count. 0 or empty = no upper bound."
+  },
+  {
+   "fieldname": "policy_section",
+   "fieldtype": "Section Break",
+   "label": "Policy"
+  },
+  {
+   "default": "Failed",
+   "fieldname": "on_missing",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "On Missing",
+   "options": "Failed\nPartial\nWarning",
+   "reqd": 1,
+   "description": "What the verifier returns when this rule's min_count is unmet. Failed blocks Console auto-submit; Partial and Warning still return Success to Console with a warning attached."
+  },
+  {
+   "fieldname": "column_break_3",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "1",
+   "fieldname": "is_active",
+   "fieldtype": "Check",
+   "label": "Active"
+  },
+  {
+   "fieldname": "description",
+   "fieldtype": "Data",
+   "label": "Description",
+   "description": "Short note on what this rule enforces, for cockpit / Desk readability."
+  }
+ ],
+ "index_web_pages_for_search": 1,
+ "istable": 1,
+ "links": [],
+ "modified": "2026-05-29 16:30:00.000000",
+ "modified_by": "Administrator",
+ "module": "bridge",
+ "name": "Legacy Completion Rule",
+ "owner": "Administrator",
+ "permissions": [],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 1
+}
