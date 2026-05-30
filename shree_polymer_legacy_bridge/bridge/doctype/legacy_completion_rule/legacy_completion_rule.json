@@ -126,7 +126,7 @@
   },
   {
    "fieldname": "description",
-   "fieldtype": "Data",
+   "fieldtype": "Small Text",
    "label": "Description",
    "description": "Short note on what this rule enforces, for cockpit / Desk readability."
   }
