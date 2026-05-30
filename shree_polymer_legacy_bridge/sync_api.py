@@ -463,7 +463,9 @@ def sync_process_transaction(payload, process_type, reference_id=None):
             pass
         elif process_type == "WORK_PLANNING":
             populate_work_planning_fields(legacy_doc, payload_data)
-        
+        elif process_type == "BLANK_BIN_ISSUE":
+            populate_blank_bin_issue_fields(legacy_doc, payload_data)
+
         bridge_log.transformed_data = json.dumps(transformed_data, indent=4, default=str)
         bridge_log.save(ignore_permissions=True)
 
@@ -473,9 +475,13 @@ def sync_process_transaction(payload, process_type, reference_id=None):
         # Trigger Legacy-specific logic (Work Order/Job Card/Serial No)
         # We do this here because we cannot modify the legacy app itself
         if process_type == "WORK_PLANNING":
+            wp_ctx = payload_data.get("context", payload_data) if isinstance(payload_data, dict) else {}
+            console_lots = [r.get("lot_number") for r in wp_ctx.get("items", [])]
             legacy_doc.run_method("on_submit_value")
             legacy_doc.reload()
-            
+            _restore_console_lot_numbers(legacy_doc, console_lots)
+            legacy_doc.reload()
+
         legacy_doc.submit()
 
         # 5. Post-Submit Active Operational Verification
@@ -640,6 +646,26 @@ def find_existing_record(reference_id, payload=None, process_type=None):
                 )
                 if name:
                     return frappe._dict({"name": name, "doctype": "Work Planning"})
+        return None
+
+    if process_type == "BLANK_BIN_ISSUE":
+        # Legacy Blank Bin Issue has no reference_id column. Dedupe on the
+        # natural key (scanned production lot + resolved bin Asset), matching
+        # the legacy app's own 'already issued' guard. Keying off the resolved
+        # Asset name (not the raw scan) makes a retry stable regardless of
+        # whether Console sends "BLB 3" or "BLB 003".
+        if payload:
+            ctx = payload.get("context", payload) if isinstance(payload, dict) else {}
+            scan_lot = ctx.get("scan_production_lot")
+            asset_name = _resolve_blank_bin_asset_name(ctx.get("scan_bin") or ctx.get("bin"))
+            if scan_lot and asset_name:
+                name = frappe.db.get_value(
+                    "Blank Bin Issue",
+                    {"scan_production_lot": scan_lot, "bin": asset_name, "docstatus": 1},
+                    "name",
+                )
+                if name:
+                    return frappe._dict({"name": name, "doctype": "Blank Bin Issue"})
         return None
 
     if process_type == "CUT_BIT_TRANSFER":
@@ -1728,3 +1754,115 @@ def populate_work_planning_fields(doc, data):
             "lot_number": row.get("lot_number"),
             "ops_job_card": row.get("job_card")
         })
+
+
+def _restore_console_lot_numbers(doc, console_lots):
+    """Restore Console's lot number onto each Job Card / Work Plan Item.
+
+    Legacy ``on_submit_value`` regenerates every Job Card's ``batch_code`` from the
+    legacy Moulding Serial No counter (work_planning.update_job_cards), overwriting
+    the Console lot the bridge wrote. Console and legacy keep independent serial
+    counters, so the two diverge in the serial suffix — breaking the lot↔Job Card
+    link that downstream scans (e.g. Blank Bin Issue: Job Card where
+    batch_code == scan_production_lot) depend on. Console is the source of truth for
+    the lot, so write it back, regenerating the printed barcode to stay consistent.
+    Rows map to Console lots by order, which the populate above preserves.
+    """
+    from shree_polymer_custom_app.shree_polymer_custom_app.doctype.work_planning.work_planning import (
+        generate_barcode,
+    )
+    for row, console_lot in zip(doc.items, console_lots):
+        if not console_lot or not row.job_card:
+            continue
+        if frappe.db.get_value("Job Card", row.job_card, "batch_code") == console_lot:
+            continue
+        updates = {"batch_code": console_lot}
+        barcode = generate_barcode(console_lot)
+        if barcode:
+            updates["barcode_text"] = barcode.get("barcode_text")
+            updates["barcode_image_url"] = barcode.get("barcode")
+        frappe.db.set_value("Job Card", row.job_card, updates)
+        frappe.db.set_value("Work Plan Item", row.name, "lot_number", console_lot)
+
+
+def _resolve_blank_bin_asset_name(bin_candidate):
+    """Resolve a scanned bin barcode to its legacy Asset name.
+
+    Order: stored barcode_text ("BLB 003") → canonical "BLB -00000" name →
+    exact name. Returns None if unresolvable. Shared by the Blank Bin Issue
+    populate and idempotency paths so both key off the same resolved Asset.
+    """
+    if not bin_candidate:
+        return None
+    name = frappe.db.get_value("Asset", {"barcode_text": bin_candidate}, "name")
+    if name:
+        return name
+    canonical = _canonical_blanking_bin_asset_name(bin_candidate)
+    if canonical and frappe.db.exists("Asset", canonical):
+        return canonical
+    if frappe.db.exists("Asset", bin_candidate):
+        return bin_candidate
+    return None
+
+
+def populate_blank_bin_issue_fields(doc, data=None):
+    """Pre-insert enrichment for a legacy Blank Bin Issue created via Bridge.
+
+    Blank Bin Issue is a scan-and-record doc (no downstream Stock Entry / Asset
+    Movement). Its Link fields must resolve to *legacy* records or the insert
+    fails link validation:
+      - bin       (Link→Asset)    : Console sends a bin barcode; resolve to the
+                                    legacy Asset name ("BLB -00003").
+      - job_card  (Link→Job Card) : Console sends the *Ops* job card, which does
+                                    not exist on Legacy. The legacy Job Card is
+                                    the one whose batch_code equals the scanned
+                                    production lot (created by the legacy Work
+                                    Planning mirror).
+      - mould     (Link→Asset)    : resolve via Mould Specification.mould_ref
+                                    (same approach as populate_work_planning_fields).
+
+    scan_bin (barcode_text form "BLB 003") and asset_name ("Bin BLB 003") are
+    derived from the resolved Asset to match native legacy records. The legacy
+    validate() rebuilds the single child row from these header fields.
+    """
+    if not data:
+        return
+
+    ctx = data.get("context", data)
+    scan_lot = ctx.get("scan_production_lot", "")
+    bin_candidate = ctx.get("scan_bin") or ctx.get("bin", "")
+
+    # bin → legacy Asset; derive barcode_text + asset_name from the resolved Asset
+    asset_name = _resolve_blank_bin_asset_name(bin_candidate)
+    barcode_text = (frappe.db.get_value("Asset", asset_name, "barcode_text")
+                    if asset_name else None) or ctx.get("scan_bin", "")
+
+    # job_card → legacy Job Card via batch_code == scanned production lot
+    legacy_job_card = None
+    if scan_lot:
+        legacy_job_card = frappe.db.get_value("Job Card", {"batch_code": scan_lot}, "name")
+
+    # mould → legacy Asset / mould_ref
+    mould_val = ctx.get("mould")
+    if mould_val:
+        mould_ref = frappe.db.get_value("Mould Specification", mould_val, "mould_ref")
+        if mould_ref:
+            mould_resolved = mould_ref
+        else:
+            mould_resolved = frappe.db.get_value("Asset", {"item_code": mould_val}, "name") or mould_val
+    else:
+        mould_resolved = mould_val
+
+    doc.scan_production_lot = scan_lot
+    doc.scan_bin            = barcode_text
+    doc.bin                 = asset_name or bin_candidate
+    doc.asset_name          = "Bin {0}".format(barcode_text) if barcode_text else ctx.get("asset_name", "")
+    doc.job_card            = legacy_job_card or ctx.get("job_card")
+    doc.production_item     = ctx.get("production_item")
+    doc.qty_to_manufacture  = flt(ctx.get("qty_to_manufacture"))
+    doc.press               = ctx.get("press")
+    doc.mould               = mould_resolved
+    doc.bin_weight          = flt(ctx.get("bin_weight"))
+    doc.compound            = ctx.get("compound")
+    doc.spp_batch_number    = ctx.get("spp_batch_number", "")
+    doc.qty                 = flt(ctx.get("qty"))

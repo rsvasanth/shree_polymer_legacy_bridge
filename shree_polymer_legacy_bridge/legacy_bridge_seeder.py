@@ -28,6 +28,7 @@ def run():
     seed_cut_bit_transfer_mapping()
     seed_blanking_dc_entry_mapping()
     seed_work_planning_mapping()
+    seed_blank_bin_issue_mapping()
 
     frappe.db.commit()
     print("✅ Legacy Bridge setup complete!")
@@ -428,6 +429,33 @@ def seed_work_planning_mapping():
 
     mapping.save(ignore_permissions=True)
     print(f"  ✅ {process_code} mapping seeded → Work Planning")
+
+
+def seed_blank_bin_issue_mapping():
+    """Seed BLANK_BIN_ISSUE → Blank Bin Issue mapping.
+
+    All field population (bin/job_card/mould resolution + header pass-through)
+    is handled by populate_blank_bin_issue_fields() after the mapping engine
+    runs, so the mapping record only declares the legacy_doctype. No
+    field_mappings rows are needed — mirrors seed_blanking_dc_entry_mapping().
+    """
+    process_code = "BLANK_BIN_ISSUE"
+
+    if not frappe.db.exists("Legacy Sync Mapping", process_code):
+        mapping = frappe.new_doc("Legacy Sync Mapping")
+        mapping.name = process_code
+        mapping.console_process_code = process_code
+        mapping.legacy_doctype = "Blank Bin Issue"
+        mapping.is_active = 1
+        mapping.insert(ignore_permissions=True)
+        print(f"  ✅ {process_code} mapping created → Blank Bin Issue")
+    else:
+        mapping = frappe.get_doc("Legacy Sync Mapping", process_code)
+        mapping.legacy_doctype = "Blank Bin Issue"
+        mapping.is_active = 1
+        mapping.set("field_mappings", [])  # populate function handles all fields
+        mapping.save(ignore_permissions=True)
+        print(f"  ✅ {process_code} mapping updated")
 
 
 if __name__ == "__main__":
