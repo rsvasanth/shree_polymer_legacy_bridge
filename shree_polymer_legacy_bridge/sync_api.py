@@ -199,7 +199,30 @@ def validate_cut_bit_asset(barcode):
 
 def run_operational_verification(doc, process_type):
     errors = []
-    
+
+    # BLANKING_DC_ENTRY produces an Asset Movement + Item Bin Mapping, not a Stock
+    # Entry — the Stock Entry / Delivery Note paths are disabled in the legacy
+    # on_submit, so stock_entry_reference stays empty and the generic check below
+    # would fail every BDC sync. Verify the real side-effect instead: each scanned
+    # bin must have an un-retired Item Bin Mapping created during on_submit. Bins
+    # sourced from a Blank Bin Inward skip mapping creation, so exempt that path.
+    if process_type == "BLANKING_DC_ENTRY":
+        if doc.get("from_blank_bin_inward"):
+            return errors
+        for row in (doc.get("items") or []):
+            if not row.bin_code:
+                continue
+            if not frappe.db.exists("Item Bin Mapping", {
+                "blanking__bin": row.bin_code,
+                "spp_batch_number": row.spp_batch_number,
+                "is_retired": 0,
+            }):
+                errors.append(
+                    "No Item Bin Mapping created for bin '{0}' (batch '{1}').".format(
+                        row.bin_code, row.spp_batch_number)
+                )
+        return errors
+
     # 1. Verify Stock Entry Link
     stock_fields = ["stock_entry_reference", "stock_entry_ref", "stock_id"]
     has_se_field = False
@@ -623,12 +646,28 @@ def find_existing_record(reference_id, payload=None, process_type=None):
         return None
 
     if process_type == "BLANKING_DC_ENTRY":
-        if reference_id:
-            name = frappe.db.get_value(
-                "Blanking DC Entry", {"stock_entry_reference": reference_id}, "name"
-            )
-            if name:
-                return frappe._dict({"name": name, "doctype": "Blanking DC Entry"})
+        # Legacy Blanking DC Entry only makes an Asset Movement (the Stock Entry
+        # path is disabled), so stock_entry_reference is empty ~98% of the time and
+        # the old reference_id key never matched — retries duplicated the entry and
+        # its Asset Movement. Dedupe on the natural key of the first scanned bin:
+        # resolved bin Asset + spp_batch + clip, keyed off the same resolved Asset
+        # the populate uses so "BLB 3" and "BLB 003" map to one record.
+        if payload:
+            ctx = payload.get("context", payload) if isinstance(payload, dict) else {}
+            rows = ctx.get("items", []) or []
+            first = rows[0] if rows else {}
+            bin_asset = _resolve_blank_bin_asset_name(first.get("bin_code"))
+            spp_batch = first.get("spp_batch_number")
+            clip = first.get("sheeting_clip") or ""
+            if bin_asset and spp_batch:
+                name = frappe.db.get_value(
+                    "Blanking DC Entry",
+                    {"bin_code": bin_asset, "spp_batch_number": spp_batch,
+                     "sheeting_clip": clip, "docstatus": 1},
+                    "name",
+                )
+                if name:
+                    return frappe._dict({"name": name, "doctype": "Blanking DC Entry"})
         return None
 
     if process_type == "WORK_PLANNING":
