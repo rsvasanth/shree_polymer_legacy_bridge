@@ -1574,6 +1574,20 @@ def populate_compound_deviation_fields(doc, data=None):
     _apply_deviation_extras(doc, data)
 
 
+def _canonical_blanking_bin_asset_name(bin_code):
+    """Map a scanned bin barcode ("BLB 3") to its legacy Asset name ("BLB -00003").
+
+    Legacy blanking-bin Assets are named "BLB -<n.zfill(5)>" while their
+    barcode_text is the 3-digit "BLB 003" form, so a Console scan of "BLB 3"
+    matches neither the stored barcode_text nor the Asset name directly. This
+    mirrors Console's own _canonical_blanking_bin_asset_name used on the Ops leg.
+    """
+    parts = (bin_code or "").strip().split()
+    if len(parts) == 2 and parts[0].upper() == "BLB" and parts[1].isdigit():
+        return "BLB -{0}".format(parts[1].zfill(5))
+    return None
+
+
 def populate_blanking_dc_fields(doc, data=None):
     """Pre-insert enrichment for a legacy Blanking DC Entry created via Bridge.
 
@@ -1619,10 +1633,20 @@ def populate_blanking_dc_fields(doc, data=None):
         spp_batch     = row.get("spp_batch_number", "")
         clip_name     = row.get("sheeting_clip", "")
 
-        # Resolve barcode → legacy Asset name (blanking bins are Assets in v14)
+        # Resolve barcode → legacy Asset name (blanking bins are Assets in v14).
+        # Order: stored barcode_text → canonical "BLB -00000" name → exact name →
+        # raw fallback. The canonical step is required because Console scans send
+        # "BLB 3" while the Asset is named "BLB -00003" (barcode_text is the
+        # 3-digit "BLB 003" form, which misses for low bin numbers). Without it
+        # the raw fallback yields an invalid Asset link, and the legacy on_submit
+        # throws while building Item Bin Mapping / Asset Movement.
         asset_name = None
         if bin_barcode:
             asset_name = frappe.db.get_value("Asset", {"barcode_text": bin_barcode}, "name")
+            if not asset_name:
+                canonical = _canonical_blanking_bin_asset_name(bin_barcode)
+                if canonical and frappe.db.exists("Asset", canonical):
+                    asset_name = canonical
             if not asset_name and frappe.db.exists("Asset", bin_barcode):
                 asset_name = bin_barcode
 
