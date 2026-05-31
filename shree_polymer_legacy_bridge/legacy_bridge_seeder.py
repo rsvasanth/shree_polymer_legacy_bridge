@@ -29,6 +29,7 @@ def run():
     seed_blanking_dc_entry_mapping()
     seed_work_planning_mapping()
     seed_blank_bin_issue_mapping()
+    seed_moulding_production_entry_mapping()
 
     frappe.db.commit()
     print("✅ Legacy Bridge setup complete!")
@@ -122,6 +123,77 @@ def seed_mixing_process_mapping(process_code="MIXING_PROCESS"):
     else:
         mapping.save(ignore_permissions=True)
     print(f"  ✅ {process_code} mapping seeded")
+
+
+def seed_moulding_production_entry_mapping():
+    """Seed MOULDING_PRODUCTION_ENTRY → legacy Moulding Production Entry mapping.
+
+    The Console MPE payload mirrors the legacy MPE field names almost 1:1, so the
+    mapping is mostly pass-through. The legacy controller then re-runs the full
+    moulding transaction (inspection-qty check, real warehouse-stock check,
+    make_stock_entry) — i.e. it requires a live legacy upstream (Line Inspection +
+    real compound stock + un-consumed bins) for the lot, exactly like the legacy
+    screen does today.
+    """
+    code = "MOULDING_PRODUCTION_ENTRY"
+    if not frappe.db.exists("Legacy Sync Mapping", code):
+        mapping = frappe.get_doc({
+            "doctype": "Legacy Sync Mapping",
+            "name": code,
+            "console_process_code": code,
+            "legacy_doctype": "Moulding Production Entry",
+            "is_active": 1,
+        })
+        is_new = True
+    else:
+        mapping = frappe.get_doc("Legacy Sync Mapping", code)
+        mapping.set("field_mappings", [])
+        is_new = False
+
+    header_mappings = [
+        {"console_field": "reference_id", "legacy_field": "reference_id"},
+        {"console_field": "scan_lot_number", "legacy_field": "scan_lot_number"},
+        {"console_field": "operator", "legacy_field": "operator"},
+        {"console_field": "employee", "legacy_field": "employee"},
+        {"console_field": "weight", "legacy_field": "weight"},
+        {"console_field": "purged_compound", "legacy_field": "purged_compound", "default_value": 0},
+        {"console_field": "compound_leakage", "legacy_field": "compound_leakage", "default_value": 0},
+        {"console_field": "number_of_lifts", "legacy_field": "number_of_lifts"},
+        {"console_field": "no_of_running_cavities", "legacy_field": "no_of_running_cavities"},
+        {"console_field": "curing_time", "legacy_field": "curing_time", "default_value": 60},
+        {"console_field": "production_item", "legacy_field": "item_to_produce"},
+        {"console_field": "mould_reference", "legacy_field": "mould_reference"},
+        {"console_field": "compound", "legacy_field": "compound"},
+        {"console_field": "spp_batch_number", "legacy_field": "spp_batch_number"},
+        {"console_field": "batch_no", "legacy_field": "batch_no"},
+        {"console_field": "moulding_date", "legacy_field": "moulding_date"},
+        {"console_field": "job_card", "legacy_field": "job_card"},
+        {"console_field": "batch_details", "legacy_field": "batch_details",
+         # legacy batch_details is a Long Text the controller json.loads(); the
+         # Console payload carries it as a list, so serialise it here.
+         "transform": "_value if isinstance(_value, str) else json.dumps(_value)"},
+    ]
+
+    # Balance-bin child table (legacy validate requires at least one).
+    ct = {"is_child_table": 1, "child_table_fieldname": "balance_bins"}
+    child_mappings = [
+        {"console_field": "balance_bins.bin_code", "legacy_field": "bin_code", **ct},
+        {"console_field": "balance_bins.bin_barcode", "legacy_field": "bin_barcode", **ct},
+        {"console_field": "balance_bins.bin_name", "legacy_field": "bin_name", **ct},
+        {"console_field": "balance_bins.weight_of_balance_bin", "legacy_field": "weight_of_balance_bin", **ct},
+        {"console_field": "balance_bins.bin_weight", "legacy_field": "bin_weight", **ct},
+        {"console_field": "balance_bins.net_weight", "legacy_field": "net_weight", **ct},
+        {"console_field": "balance_bins.compound_consumed", "legacy_field": "compound_consumed", **ct},
+    ]
+
+    for m in header_mappings + child_mappings:
+        mapping.append("field_mappings", m)
+
+    if is_new:
+        mapping.insert(ignore_permissions=True)
+    else:
+        mapping.save(ignore_permissions=True)
+    print(f"  ✅ {code} mapping seeded")
 
 
 def seed_compound_inspection_mapping():

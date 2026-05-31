@@ -44,9 +44,16 @@ def _compute_transform(transform_code, value, context):
     try:
         local_context = dict(context)
         local_context['_value'] = value
-        result = eval(transform_code, {"__builtins__": {}}, local_context)
+        safe_globals = {
+            "__builtins__": {
+                "isinstance": isinstance, "str": str, "list": list, "dict": dict,
+                "len": len, "float": float, "int": int, "bool": bool,
+            },
+            "json": json,
+        }
+        result = eval(transform_code, safe_globals, local_context)
         return result
-    except:
+    except Exception:
         return value
 
 @frappe.whitelist()
