@@ -31,6 +31,7 @@ def run():
     seed_blank_bin_issue_mapping()
     seed_moulding_production_entry_mapping()
     seed_deflash_dispatch_mapping()
+    seed_deflash_receiving_mapping()
 
     frappe.db.commit()
     print("✅ Legacy Bridge setup complete!")
@@ -236,6 +237,51 @@ def seed_deflash_dispatch_mapping():
     ]
 
     for m in header_mappings + child_mappings:
+        mapping.append("field_mappings", m)
+
+    if is_new:
+        mapping.insert(ignore_permissions=True)
+    else:
+        mapping.save(ignore_permissions=True)
+    print(f"  ✅ {code} mapping seeded")
+
+
+def seed_deflash_receiving_mapping():
+    """Seed DEFLASH_RECEIVING → legacy Deflashing Receipt Entry mapping.
+
+    Flat single-lot doc; the legacy controller re-runs create_work_order +
+    make_stock_entry (Manufacture + scrap), so it needs a live legacy upstream
+    (BOM, vendor stock) — same isolation caveat as the other Manufacture legs.
+    """
+    code = "DEFLASH_RECEIVING"
+    if not frappe.db.exists("Legacy Sync Mapping", code):
+        mapping = frappe.get_doc({
+            "doctype": "Legacy Sync Mapping",
+            "name": code,
+            "console_process_code": code,
+            "legacy_doctype": "Deflashing Receipt Entry",
+            "is_active": 1,
+        })
+        is_new = True
+    else:
+        mapping = frappe.get_doc("Legacy Sync Mapping", code)
+        mapping.set("field_mappings", [])
+        is_new = False
+
+    header_mappings = [
+        {"console_field": "reference_id", "legacy_field": "reference_id"},
+        {"console_field": "posting_date", "legacy_field": "posting_date"},
+        {"console_field": "scan_deflashing_vendor", "legacy_field": "scan_deflashing_vendor"},
+        {"console_field": "scan_lot_number", "legacy_field": "scan_lot_number"},
+        {"console_field": "lot_number", "legacy_field": "lot_number"},
+        {"console_field": "item", "legacy_field": "item"},
+        {"console_field": "batch_no", "legacy_field": "batch_no"},
+        {"console_field": "spp_batch_no", "legacy_field": "spp_batch_number"},
+        {"console_field": "product_weight", "legacy_field": "product_weight"},
+        {"console_field": "scrap_weight", "legacy_field": "scrap_weight"},
+        {"console_field": "qty", "legacy_field": "qty"},
+    ]
+    for m in header_mappings:
         mapping.append("field_mappings", m)
 
     if is_new:
