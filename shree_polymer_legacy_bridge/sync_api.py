@@ -495,6 +495,8 @@ def sync_process_transaction(payload, process_type, reference_id=None):
             populate_work_planning_fields(legacy_doc, payload_data)
         elif process_type == "BLANK_BIN_ISSUE":
             populate_blank_bin_issue_fields(legacy_doc, payload_data)
+        elif process_type == "DEFLASH_DISPATCH":
+            populate_deflash_dispatch_fields(legacy_doc, payload_data)
 
         bridge_log.transformed_data = json.dumps(transformed_data, indent=4, default=str)
         bridge_log.save(ignore_permissions=True)
@@ -1849,6 +1851,26 @@ def _resolve_blank_bin_asset_name(bin_candidate):
     if frappe.db.exists("Asset", bin_candidate):
         return bin_candidate
     return None
+
+
+def populate_deflash_dispatch_fields(doc, data=None):
+    """Resolve each item's per-vendor warehouse from the DFxxx vendor code.
+
+    Console (Ops model) sends only the vendor CODE (warehouse_code, e.g. 'DF147')
+    — the per-vendor warehouse exists only on Legacy. Match the legacy Warehouse
+    whose name starts with the code ('DF147:  Vijayalakshmi M - SPP INDIA'), so
+    the legacy create_stock_entry moves to the right vendor warehouse.
+    """
+    for row in doc.get("items") or []:
+        code = str(row.get("warehouse_code") or row.get("warehouse_id") or "").split(":")[0].strip()
+        if not code:
+            continue
+        wh = (frappe.db.get_value("Warehouse", {"name": ["like", f"{code}:%"]}, "name")
+              or frappe.db.get_value("Warehouse", {"name": ["like", f"{code}%"]}, "name"))
+        if wh:
+            row.warehouse_id = wh
+            row.warehouse = wh
+            row.warehouse_code = code
 
 
 def populate_blank_bin_issue_fields(doc, data=None):
