@@ -30,6 +30,7 @@ def run():
     seed_work_planning_mapping()
     seed_blank_bin_issue_mapping()
     seed_moulding_production_entry_mapping()
+    seed_deflash_dispatch_mapping()
 
     frappe.db.commit()
     print("✅ Legacy Bridge setup complete!")
@@ -184,6 +185,54 @@ def seed_moulding_production_entry_mapping():
         {"console_field": "balance_bins.bin_weight", "legacy_field": "bin_weight", **ct},
         {"console_field": "balance_bins.net_weight", "legacy_field": "net_weight", **ct},
         {"console_field": "balance_bins.compound_consumed", "legacy_field": "compound_consumed", **ct},
+    ]
+
+    for m in header_mappings + child_mappings:
+        mapping.append("field_mappings", m)
+
+    if is_new:
+        mapping.insert(ignore_permissions=True)
+    else:
+        mapping.save(ignore_permissions=True)
+    print(f"  ✅ {code} mapping seeded")
+
+
+def seed_deflash_dispatch_mapping():
+    """Seed DEFLASH_DISPATCH → legacy Deflashing Despatch Entry mapping.
+
+    Console is single-lot, so the flat payload maps to ONE legacy child row in
+    the `items` table. The legacy leg keeps the per-vendor warehouse (warehouse_id
+    = the scanned vendor); Ops uses the single warehouse + dimension instead.
+    """
+    code = "DEFLASH_DISPATCH"
+    if not frappe.db.exists("Legacy Sync Mapping", code):
+        mapping = frappe.get_doc({
+            "doctype": "Legacy Sync Mapping",
+            "name": code,
+            "console_process_code": code,
+            "legacy_doctype": "Deflashing Despatch Entry",
+            "is_active": 1,
+        })
+        is_new = True
+    else:
+        mapping = frappe.get_doc("Legacy Sync Mapping", code)
+        mapping.set("field_mappings", [])
+        is_new = False
+
+    header_mappings = [
+        {"console_field": "reference_id", "legacy_field": "reference_id"},
+        {"console_field": "posting_date", "legacy_field": "posting_date"},
+    ]
+    ct = {"is_child_table": 1, "child_table_fieldname": "items"}
+    child_mappings = [
+        {"console_field": "legacy_dispatch_items.lot_number", "legacy_field": "lot_number", **ct},
+        {"console_field": "legacy_dispatch_items.item", "legacy_field": "item", **ct},
+        {"console_field": "legacy_dispatch_items.qty", "legacy_field": "qty", **ct},
+        {"console_field": "legacy_dispatch_items.batch_no", "legacy_field": "batch_no", **ct},
+        {"console_field": "legacy_dispatch_items.spp_batch_no", "legacy_field": "spp_batch_no", **ct},
+        {"console_field": "legacy_dispatch_items.source_warehouse_id", "legacy_field": "source_warehouse_id", **ct},
+        {"console_field": "legacy_dispatch_items.warehouse_id", "legacy_field": "warehouse_id", **ct},
+        {"console_field": "legacy_dispatch_items.warehouse_code", "legacy_field": "warehouse_code", **ct},
     ]
 
     for m in header_mappings + child_mappings:
