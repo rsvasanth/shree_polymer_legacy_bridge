@@ -28,6 +28,7 @@ def run():
     seed_cut_bit_transfer_mapping()
     seed_blanking_dc_entry_mapping()
     seed_work_planning_mapping()
+    seed_inspection_entry_mappings()
     seed_blank_bin_issue_mapping()
     seed_moulding_production_entry_mapping()
     seed_deflash_dispatch_mapping()
@@ -596,6 +597,78 @@ def seed_work_planning_mapping():
 
     mapping.save(ignore_permissions=True)
     print(f"  ✅ {process_code} mapping seeded → Work Planning")
+
+
+def seed_inspection_entry_mappings():
+    """Seed production inspection mappings to the legacy Inspection Entry doctype.
+
+    Console normally routes Line/Patrol/Lot inspections through the canonical
+    INSPECTION_ENTRY bridge process. The specific process-code aliases are also
+    seeded for backward compatibility with older Console builds that posted the
+    UI process code directly to the bridge.
+    """
+    for process_code in (
+        "INSPECTION_ENTRY",
+        "LINE_INSPECTION",
+        "PATROL_INSPECTION",
+        "LOT_INSPECTION",
+        "INCOMING_INSPECTION",
+    ):
+        _seed_inspection_entry_mapping(process_code)
+
+
+def _seed_inspection_entry_mapping(process_code):
+    if not frappe.db.exists("Legacy Sync Mapping", process_code):
+        mapping = frappe.new_doc("Legacy Sync Mapping")
+        mapping.name = process_code
+        mapping.console_process_code = process_code
+        is_new = True
+    else:
+        mapping = frappe.get_doc("Legacy Sync Mapping", process_code)
+        is_new = False
+
+    mapping.legacy_doctype = "Inspection Entry"
+    mapping.is_active = 1
+    mapping.set("field_mappings", [])
+
+    field_mappings = [
+        {"console_field": "reference_id", "legacy_field": "reference_id"},
+        {"console_field": "lot_no", "legacy_field": "lot_no"},
+        {"console_field": "inspection_type", "legacy_field": "inspection_type"},
+        {"console_field": "posting_date", "legacy_field": "posting_date"},
+        {"console_field": "inspector_id", "legacy_field": "inspector_id"},
+        {"console_field": "inspector_name", "legacy_field": "inspector_name"},
+        {"console_field": "quality_approver_id", "legacy_field": "quality_approver_id"},
+        {"console_field": "quality_approver_name", "legacy_field": "quality_approver_name"},
+        {"console_field": "total_inspected_qty", "legacy_field": "inspected_qty_nos"},
+        {"console_field": "total_rejected_qty", "legacy_field": "total_rejected_qty"},
+        {"console_field": "total_rejected_qty", "legacy_field": "total_rejected_qty_kg"},
+        {"console_field": "status", "legacy_field": "status"},
+        {"console_field": "remarks", "legacy_field": "remarks"},
+        {"console_field": "cavity_no", "legacy_field": "cavity_no"},
+        {"console_field": "job_card", "legacy_field": "job_card"},
+        {"console_field": "mould", "legacy_field": "mould"},
+        {"console_field": "item_code", "legacy_field": "item_code"},
+        {"console_field": "batch_no", "legacy_field": "batch_no"},
+        {"is_child_table": 1, "child_table_fieldname": "items",
+         "console_field": "readings.specification", "legacy_field": "defect_type"},
+        {"is_child_table": 1, "child_table_fieldname": "items",
+         "console_field": "readings.reading_value", "legacy_field": "rejected_nos"},
+        {"is_child_table": 1, "child_table_fieldname": "items",
+         "console_field": "readings.status", "legacy_field": "defect_status"},
+        {"is_child_table": 1, "child_table_fieldname": "items",
+         "console_field": "readings.unit", "legacy_field": "unit"},
+    ]
+
+    for row in field_mappings:
+        mapping.append("field_mappings", row)
+
+    if is_new:
+        mapping.insert(ignore_permissions=True)
+    else:
+        mapping.save(ignore_permissions=True)
+
+    print(f"  ✅ {process_code} mapping seeded → Inspection Entry")
 
 
 def seed_blank_bin_issue_mapping():
