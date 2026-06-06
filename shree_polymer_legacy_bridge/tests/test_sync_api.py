@@ -25,6 +25,7 @@ from unittest.mock import patch
 from shree_polymer_legacy_bridge.sync_api import (
     _apply_compound_header_to_doc,
     _apply_deviation_extras,
+    run_operational_verification,
 )
 
 
@@ -57,6 +58,91 @@ class MockDoc(dict):
 
     def set(self, key, value):
         self[key] = value
+
+
+class MockMeta:
+    def __init__(self, fields):
+        self.fields = set(fields)
+
+    def has_field(self, fieldname):
+        return fieldname in self.fields
+
+
+class VerifiableMockDoc(MockDoc):
+    def __init__(self, fields, values):
+        super().__init__(values)
+        self.meta = MockMeta(fields)
+
+
+class TestOperationalVerification(unittest.TestCase):
+    @patch("shree_polymer_legacy_bridge.sync_api.frappe")
+    def test_final_batch_mixing_allows_draft_stock_entry(self, mock_frappe):
+        doc = VerifiableMockDoc(
+            fields=["stock_entry_reference"],
+            values={"stock_entry_reference": "CE-2026-02326"},
+        )
+        mock_frappe.db.get_value.return_value = 0
+
+        errors = run_operational_verification(doc, "FINAL_BATCH_MIXING")
+
+        self.assertEqual(errors, [])
+        mock_frappe.db.get_value.assert_called_once_with(
+            "Stock Entry", "CE-2026-02326", "docstatus"
+        )
+
+    @patch("shree_polymer_legacy_bridge.sync_api.frappe")
+    def test_other_processes_still_require_submitted_stock_entry(self, mock_frappe):
+        doc = VerifiableMockDoc(
+            fields=["stock_entry_reference"],
+            values={"stock_entry_reference": "CE-2026-02326"},
+        )
+        mock_frappe.db.get_value.return_value = 0
+
+        errors = run_operational_verification(doc, "MASTER_BATCH_MIXING")
+
+        self.assertEqual(
+            errors,
+            ["Linked Stock Entry 'CE-2026-02326' is not submitted (docstatus=0)."],
+        )
+
+    @patch("shree_polymer_legacy_bridge.sync_api.frappe")
+    def test_line_and_patrol_inspections_allow_draft_stock_entry(self, mock_frappe):
+        mock_frappe.db.get_value.return_value = 0
+
+        for process_type in ("LINE_INSPECTION", "PATROL_INSPECTION"):
+            with self.subTest(process_type=process_type):
+                doc = VerifiableMockDoc(
+                    fields=["stock_entry_reference"],
+                    values={"stock_entry_reference": "SE-DRAFT"},
+                )
+                self.assertEqual(run_operational_verification(doc, process_type), [])
+
+    @patch("shree_polymer_legacy_bridge.sync_api.frappe")
+    def test_generic_inspection_entry_allows_draft_only_for_line_or_patrol(self, mock_frappe):
+        mock_frappe.db.get_value.return_value = 0
+
+        for inspection_type in ("Line Inspection", "Patrol Inspection"):
+            with self.subTest(inspection_type=inspection_type):
+                doc = VerifiableMockDoc(
+                    fields=["stock_entry_reference"],
+                    values={
+                        "stock_entry_reference": "SE-DRAFT",
+                        "inspection_type": inspection_type,
+                    },
+                )
+                self.assertEqual(run_operational_verification(doc, "INSPECTION_ENTRY"), [])
+
+        lot_doc = VerifiableMockDoc(
+            fields=["stock_entry_reference"],
+            values={
+                "stock_entry_reference": "SE-DRAFT",
+                "inspection_type": "Lot Inspection",
+            },
+        )
+        self.assertEqual(
+            run_operational_verification(lot_doc, "INSPECTION_ENTRY"),
+            ["Linked Stock Entry 'SE-DRAFT' is not submitted (docstatus=0)."],
+        )
 
 
 class TestApplyCompoundHeaderToDoc(unittest.TestCase):
