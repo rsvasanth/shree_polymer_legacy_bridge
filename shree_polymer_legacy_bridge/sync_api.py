@@ -204,8 +204,20 @@ def validate_cut_bit_asset(barcode):
     except Exception as e:
         return {"status": "Failed", "message": str(e)}
 
+def _allows_draft_stock_entry(doc, process_type):
+    if process_type == "FINAL_BATCH_MIXING":
+        return True
+    if process_type in ("LINE_INSPECTION", "PATROL_INSPECTION"):
+        return True
+    if process_type == "INSPECTION_ENTRY":
+        inspection_type = (doc.get("inspection_type") or "").strip()
+        return inspection_type in ("Line Inspection", "Patrol Inspection")
+    return False
+
+
 def run_operational_verification(doc, process_type):
     errors = []
+    draft_stock_entry_allowed = _allows_draft_stock_entry(doc, process_type)
 
     # BLANKING_DC_ENTRY produces an Asset Movement + Item Bin Mapping, not a Stock
     # Entry — the Stock Entry / Delivery Note paths are disabled in the legacy
@@ -255,7 +267,7 @@ def run_operational_verification(doc, process_type):
                 se_status = frappe.db.get_value("Stock Entry", name, "docstatus")
                 if se_status is None:
                     errors.append(f"Linked Stock Entry '{name}' does not exist.")
-                elif se_status != 1:
+                elif se_status != 1 and not (draft_stock_entry_allowed and se_status == 0):
                     errors.append(f"Linked Stock Entry '{name}' is not submitted (docstatus={se_status}).")
 
     # 2. Verify Quality Inspection Link
